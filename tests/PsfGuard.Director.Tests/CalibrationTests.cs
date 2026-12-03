@@ -28,6 +28,30 @@ public sealed class CalibrationTests
     private static ExposureRecipe Recipe(ulong ms = 1000) => new("r", ms, "L", new(1, 1), 100, 30, 0, null);
 
     [Fact]
+    public void BrightnessSearchAllowsTimeForEachFixedExposure()
+    {
+        Assert.Equal(21 * 300d, NinaCalibrationSession.FlatExposureBudget(300, 30));
+        Assert.Equal(30d, NinaCalibrationSession.FlatExposureBudget(null, 30));
+    }
+
+    [Theory]
+    [InlineData(0.9999)]
+    [InlineData(2.0001)]
+    public async Task FixedExposureOutsideCameraLimitsIsRejectedBeforeCapture(double seconds)
+    {
+        var f = new Fixture();
+        f.Container.Options.ScheduledFlats = true;
+        f.Container.Options.FixedFlatExposure = true;
+        f.Container.Options.FlatExposureSeconds = seconds;
+        var session = f.Session(immediateFlats: true);
+        session.UpdateRecipes(f.Program, f.Configuration with { ExposureMinMs = 1000, ExposureMaxMs = 2000 });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            session.RunOneAsync(false, _ => Task.FromResult(true), () => { }, default));
+        Assert.Contains("not supported by the connected camera", error.Message);
+        Assert.Empty(f.Exposures);
+    }
+
+    [Fact]
     public void FixedFlatExposureIsOptInAndMatchesWholeFilterNames()
     {
         var item = new DirectorFlatsItem(null!);
@@ -388,8 +412,8 @@ public sealed class CalibrationTests
         }
         internal void Receipt(ImageMetaData metadata) => Saves.Raise(s => s.ImageSaved += null!, Saves.Object,
             new ImageSavedEventArgs { MetaData = metadata, PathToImage = new Uri(Path.Combine(Path.GetTempPath(), "calibration.fits")) });
-        internal NinaCalibrationSession Session() => new(Profiles.Object, Camera.Object,
+        internal NinaCalibrationSession Session(bool immediateFlats = false) => new(Profiles.Object, Camera.Object,
             Mock.Of<ITelescopeMediator>(t => t.GetInfo() == new TelescopeInfo()), Mock.Of<IFilterWheelMediator>(), Imaging.Object,
-            Saves.Object, Mock.Of<IImageHistoryVM>(), Flat.Object, Mock.Of<INighttimeCalculator>(), Container, Progress);
+            Saves.Object, Mock.Of<IImageHistoryVM>(), Flat.Object, Mock.Of<INighttimeCalculator>(), Container, Progress, immediateFlats);
     }
 }

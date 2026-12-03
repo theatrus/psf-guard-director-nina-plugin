@@ -137,8 +137,8 @@ internal sealed class NinaCalibrationSession
         CheckContext(); CheckStopped();
         if (!await stillWaiting(token)) return false;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        stop.CancelAfter(TimeSpan.FromSeconds(options.HookTimeoutSeconds + options.SaveTimeoutSeconds
-            + (flat is not null ? FixedFlatSeconds(flat) ?? options.FlatMaximumSeconds : dark!.ExposureMs / 1000d)));
+        var exposureBudget = flat is null ? dark!.ExposureMs / 1000d : FlatExposureBudget(FixedFlatSeconds(flat), options.FlatMaximumSeconds);
+        stop.CancelAfter(TimeSpan.FromSeconds(options.HookTimeoutSeconds + options.SaveTimeoutSeconds + exposureBudget));
         var interrupted = false;
         interruptible = false;
         Exception? primaryFailure = null;
@@ -187,10 +187,14 @@ internal sealed class NinaCalibrationSession
         }
     }
 
-    private void ValidateRecipe(ulong milliseconds, CameraBinning binning, int? gain, int? offset, short readout)
+    // N.I.N.A.'s AutoBrightnessFlat can take 21 trial exposures, saving the one that meets the target.
+    internal static double FlatExposureBudget(double? fixedSeconds, double maximumSeconds) =>
+        fixedSeconds is { } seconds ? seconds * 21 : maximumSeconds;
+
+    private void ValidateRecipe(double seconds, CameraBinning binning, int? gain, int? offset, short readout)
     {
         var c = configuration!;
-        if (milliseconds < c.ExposureMinMs || milliseconds > c.ExposureMaxMs || !c.BinningModes.Contains(binning)
+        if (!double.IsFinite(seconds) || seconds < c.ExposureMinMs / 1000d || seconds > c.ExposureMaxMs / 1000d || !c.BinningModes.Contains(binning)
             || !c.ReadoutModes.Contains(readout) || !NinaProgramCapture.Supported(c.Gain, gain) || !NinaProgramCapture.Supported(c.Offset, offset))
             throw new InvalidOperationException("The calibration settings are not supported by the connected camera.");
     }
@@ -227,7 +231,7 @@ internal sealed class NinaCalibrationSession
 
     private async Task DarkAsync(DarkRecipe recipe, Action check, CancellationToken token)
     {
-        ValidateRecipe(recipe.ExposureMs, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
+        ValidateRecipe(recipe.ExposureMs / 1000d, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
         await Panel.CloseAsync(check, progress, token); Panel.RequireDarkReady();
         interruptible = true;
         if (recipe.Temperature is { } temperature) await TemperatureAsync(temperature, check, token);
@@ -276,8 +280,8 @@ internal sealed class NinaCalibrationSession
         var filter = FlatFilter(recipe);
         var filterName = filter?.Name ?? recipe.FilterId;
         var fixedSeconds = options.FixedExposureFor(filterName);
-        ValidateRecipe((ulong)Math.Round((fixedSeconds ?? options.FlatMinimumSeconds) * 1000), recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
-        if (fixedSeconds is null) ValidateRecipe((ulong)Math.Round(options.FlatMaximumSeconds * 1000), recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
+        ValidateRecipe(fixedSeconds ?? options.FlatMinimumSeconds, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
+        if (fixedSeconds is null) ValidateRecipe(options.FlatMaximumSeconds, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
         await RestoreCameraAsync(check, token);
         await Panel.CloseAsync(check, progress, token);
         await SetReadoutAsync(recipe.ReadoutMode, check, token);
