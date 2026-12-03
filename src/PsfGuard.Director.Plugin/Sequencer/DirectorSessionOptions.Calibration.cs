@@ -9,6 +9,9 @@ public sealed partial class DirectorSessionOptions
 {
     private bool closePanelAtEnd, scheduledFlats, darksWhileIdle, darksWhileWeatherHeld, darksFromPlans = true;
     private double flatsDuskMinutes = 30, flatMinimumSeconds = 0.1, flatMaximumSeconds = 30;
+    private bool fixedFlatExposure;
+    private double flatExposureSeconds = 1, narrowbandFlatSeconds = 5;
+    private string narrowbandFlatFilters = "";
     private int flatsPerFilter = 25, flatBrightness = 50, darksPerSetting = 25;
     private string darkExposureSeconds = "", darkTemperatures = "";
 
@@ -22,6 +25,17 @@ public sealed partial class DirectorSessionOptions
     [JsonProperty] public int FlatBrightness { get => flatBrightness; set => Set(ref flatBrightness, value); }
     [JsonProperty] public double FlatMinimumSeconds { get => flatMinimumSeconds; set => Set(ref flatMinimumSeconds, value); }
     [JsonProperty] public double FlatMaximumSeconds { get => flatMaximumSeconds; set => Set(ref flatMaximumSeconds, value); }
+    [JsonProperty] public bool FixedFlatExposure { get => fixedFlatExposure; set => Set(ref fixedFlatExposure, value); }
+    [JsonProperty] public double FlatExposureSeconds { get => flatExposureSeconds; set => Set(ref flatExposureSeconds, value); }
+    [JsonProperty] public double NarrowbandFlatSeconds { get => narrowbandFlatSeconds; set => Set(ref narrowbandFlatSeconds, value); }
+    [JsonProperty] public string NarrowbandFlatFilters { get => narrowbandFlatFilters; set => Set(ref narrowbandFlatFilters, value ?? ""); }
+
+    internal double? FixedExposureFor(string? filterName)
+    {
+        if (!FixedFlatExposure) return null;
+        var names = NarrowbandFlatFilters.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return names.Contains(filterName, StringComparer.OrdinalIgnoreCase) ? NarrowbandFlatSeconds : FlatExposureSeconds;
+    }
     [JsonProperty] public bool DarksWhileIdle { get => darksWhileIdle; set => Set(ref darksWhileIdle, value); }
     [JsonProperty] public bool DarksWhileWeatherHeld { get => darksWhileWeatherHeld; set => Set(ref darksWhileWeatherHeld, value); }
     [JsonProperty] public bool DarksFromPlans { get => darksFromPlans; set => Set(ref darksFromPlans, value); }
@@ -46,10 +60,17 @@ public sealed partial class DirectorSessionOptions
             if (!Enum.IsDefined(FlatsTiming) || !double.IsFinite(FlatsDuskMinutes) || FlatsDuskMinutes is < 0 or > 720)
                 yield return "Flat time must be within 720 minutes before or after astronomical dusk.";
             if (FlatsPerFilter is < 1 or > 1000) yield return "Flats per filter must be between 1 and 1000.";
-            if (FlatBrightness is < 0 or > 100) yield return "Flat-panel brightness must be between 0 and 100 percent.";
-            if (!double.IsFinite(FlatMinimumSeconds) || !double.IsFinite(FlatMaximumSeconds)
-                || FlatMinimumSeconds < 0.001 || FlatMaximumSeconds > 600 || FlatMaximumSeconds < FlatMinimumSeconds)
-                yield return "Flat exposure limits must be between 0.001 and 600 seconds, with the minimum no higher than the maximum.";
+            if (FixedFlatExposure)
+            {
+                if (!ValidFlatExposure(FlatExposureSeconds) || (!string.IsNullOrWhiteSpace(NarrowbandFlatFilters) && !ValidFlatExposure(NarrowbandFlatSeconds)))
+                    yield return "Fixed flat exposures must be between 0.001 and 600 seconds.";
+            }
+            else
+            {
+                if (FlatBrightness is < 0 or > 100) yield return "Flat-panel brightness must be between 0 and 100 percent.";
+                if (!ValidFlatExposure(FlatMinimumSeconds) || !ValidFlatExposure(FlatMaximumSeconds) || FlatMaximumSeconds < FlatMinimumSeconds)
+                    yield return "Flat exposure limits must be between 0.001 and 600 seconds, with the minimum no higher than the maximum.";
+            }
         }
         if (DarksWhileIdle || DarksWhileWeatherHeld)
         {
@@ -65,4 +86,6 @@ public sealed partial class DirectorSessionOptions
             if (error is not null) yield return error;
         }
     }
+
+    private static bool ValidFlatExposure(double seconds) => double.IsFinite(seconds) && seconds is >= 0.001 and <= 600;
 }

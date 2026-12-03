@@ -21,15 +21,20 @@ profile's site and night calculation. If the time has already passed, flats
 start at the next gap between light exposures. If the site has no astronomical
 dusk that night, Director cannot schedule this batch.
 
-Set **Flats per filter and camera setting**, **Panel brightness (%)**, and the
-minimum and maximum flat exposure. Director uses filters, binning, gain,
-offset, and readout mode from the active plans. N.I.N.A.'s automatic flat
-operation chooses an exposure near 50% of the camera's range. A connected
-motorized cover and controllable panel light are required.
+Set **Flats per filter and camera setting**. Director uses filters, binning,
+gain, offset, and readout mode from the active plans. By default, N.I.N.A.
+keeps the panel at the selected brightness and adjusts exposure within your
+limits to reach 50% of the camera's range.
+
+For flats that match a dark library, select **Use fixed exposures and adjust
+panel brightness** and enter the exposure in seconds. To use a second duration,
+list the narrowband filters by their N.I.N.A. names, separated by commas.
+All other filters use the default exposure. Both modes require a connected
+motorized cover and panel light. Fixed exposures require adjustable brightness.
 
 To take flats at a specific point in the sequence, add **PSF Guard Director →
-Director Flats** before or after **Director Session**. Set the flat count,
-brightness, and exposure limits in that instruction. It runs when reached and
+Director Flats** before or after **Director Session**. The instruction has
+the same flat count and exposure controls. It runs when reached and
 includes active plans whose light-frame goals are already complete. Tracking
 and guiding stop for flats. **Keep the cover closed when finished** is on by
 default; turn it off to open the cover with the light off after a successful run.

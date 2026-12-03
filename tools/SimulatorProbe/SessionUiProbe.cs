@@ -245,7 +245,7 @@ internal static partial class SessionUiProbe
                 if (Equals(((TabItem)tabs.SelectedItem).Header, "Settings"))
                 {
                     if (controls.OfType<ComboBox>().Count() != 15 || controls.OfType<TextBox>().Count() != 27
-                        || controls.OfType<CheckBox>().Count() != 16)
+                        || controls.OfType<CheckBox>().Count() != 17)
                         throw new InvalidOperationException($"Director session settings did not render every editor: {controls.OfType<ComboBox>().Count()} policies, {controls.OfType<TextBox>().Count()} numbers, {controls.OfType<CheckBox>().Count()} toggles.");
                     foreach (var combo in controls.OfType<ComboBox>())
                         if (combo.SelectedItem is null) throw new InvalidOperationException("Director policy selection is empty.");
@@ -343,20 +343,26 @@ internal static partial class SessionUiProbe
     {
         var template = Templates(Application.Current.Resources).Single(value =>
             value.DataType is Type type && type.FullName == typeof(DirectorFlatsItem).FullName);
+        var preview = (DirectorFlatsItem)item.Clone();
         foreach (var width in new[] { 640, 1000 })
         {
+            preview.Options.FixedFlatExposure = width == 1000;
+            preview.Options.NarrowbandFlatFilters = "Ha, O III";
             var content = (FrameworkElement)template.LoadContent();
             // Supply the item through inheritance, as NINA's ContentPresenter
             // does. Setting it on the root replaces its Options binding.
-            var host = new Border { DataContext = item, Width = width, Background = (Brush)Application.Current.FindResource("BackgroundBrush"), Child = content };
+            var host = new Border { DataContext = preview, Width = width, Background = (Brush)Application.Current.FindResource("BackgroundBrush"), Child = content };
             System.Windows.Documents.TextElement.SetForeground(host, (Brush)Application.Current.FindResource("PrimaryBrush"));
             host.Measure(new Size(width, double.PositiveInfinity));
             host.Arrange(new Rect(0, 0, width, host.DesiredSize.Height));
             host.UpdateLayout();
             Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.DataBind);
             host.UpdateLayout();
-            if (Descendants(host).OfType<TextBox>().Count() != 4 || Descendants(host).OfType<CheckBox>().Count() != 1)
+            if (Descendants(host).OfType<TextBox>().Count() != 4 || Descendants(host).OfType<CheckBox>().Count() != 2)
                 throw new InvalidDataException("Director Flats did not render every setting.");
+            var expected = preview.Options.FixedFlatExposure ? "Default exposure (seconds)" : "Panel brightness (%)";
+            if (!Descendants(host).OfType<TextBox>().Any(f => System.Windows.Automation.AutomationProperties.GetName(f) == expected))
+                throw new InvalidDataException("Director Flats did not render the selected exposure mode.");
             foreach (var field in Descendants(host).OfType<TextBox>())
             {
                 var bounds = field.TransformToAncestor(host).TransformBounds(new Rect(field.RenderSize));

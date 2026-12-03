@@ -1020,6 +1020,7 @@ public sealed class SimulatorSequence : SequenceItem
                     if (calibrationProbe.Saved.Count(s => s.Type == "FLAT") != 3)
                         throw new InvalidDataException("A repeated flats instruction duplicated completed replacement coverage.");
                     await coordinator.VerifyReplacementFlatAsync(voided, lifetime.Token);
+                    await calibrationProbe.VerifyFixedFlatsAsync(flats, imageFactory, progress, lifetime.Token);
                     await File.WriteAllTextAsync(Path.Combine(run, "flat-replacement-verified.txt"), "Native Director Flats reused coverage, replaced one voided batch, preserved files, and synced the acknowledgement.", lifetime.Token);
                 }
                 ledger = service.LastLedger ?? throw new InvalidDataException("Public session has no ledger.");

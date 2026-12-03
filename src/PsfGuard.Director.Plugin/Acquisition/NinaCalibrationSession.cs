@@ -9,6 +9,9 @@ using NINA.Equipment.Interfaces.Mediator;
 using NINA.Equipment.Model;
 using NINA.Profile.Interfaces;
 using NINA.Sequencer.SequenceItem.FlatDevice;
+using NINA.Sequencer.SequenceItem.FilterWheel;
+using NINA.Sequencer.SequenceItem.Imaging;
+using NINA.Sequencer.Container;
 using NINA.WPF.Base.Interfaces.Mediator;
 using NINA.WPF.Base.Interfaces.ViewModel;
 using PsfGuard.Director.Plugin.Sequencer;
@@ -134,8 +137,8 @@ internal sealed class NinaCalibrationSession
         CheckContext(); CheckStopped();
         if (!await stillWaiting(token)) return false;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        stop.CancelAfter(TimeSpan.FromSeconds(options.HookTimeoutSeconds + options.SaveTimeoutSeconds
-            + (flat is not null ? options.FlatMaximumSeconds : dark!.ExposureMs / 1000d)));
+        var exposureBudget = flat is null ? dark!.ExposureMs / 1000d : FlatExposureBudget(FixedFlatSeconds(flat), options.FlatMaximumSeconds);
+        stop.CancelAfter(TimeSpan.FromSeconds(options.HookTimeoutSeconds + options.SaveTimeoutSeconds + exposureBudget));
         var interrupted = false;
         interruptible = false;
         Exception? primaryFailure = null;
@@ -184,10 +187,14 @@ internal sealed class NinaCalibrationSession
         }
     }
 
-    private void ValidateRecipe(ulong milliseconds, CameraBinning binning, int? gain, int? offset, short readout)
+    // N.I.N.A.'s AutoBrightnessFlat can take 21 trial exposures, saving the one that meets the target.
+    internal static double FlatExposureBudget(double? fixedSeconds, double maximumSeconds) =>
+        fixedSeconds is { } seconds ? seconds * 21 : maximumSeconds;
+
+    private void ValidateRecipe(double seconds, CameraBinning binning, int? gain, int? offset, short readout)
     {
         var c = configuration!;
-        if (milliseconds < c.ExposureMinMs || milliseconds > c.ExposureMaxMs || !c.BinningModes.Contains(binning)
+        if (!double.IsFinite(seconds) || seconds < c.ExposureMinMs / 1000d || seconds > c.ExposureMaxMs / 1000d || !c.BinningModes.Contains(binning)
             || !c.ReadoutModes.Contains(readout) || !NinaProgramCapture.Supported(c.Gain, gain) || !NinaProgramCapture.Supported(c.Offset, offset))
             throw new InvalidOperationException("The calibration settings are not supported by the connected camera.");
     }
@@ -224,7 +231,7 @@ internal sealed class NinaCalibrationSession
 
     private async Task DarkAsync(DarkRecipe recipe, Action check, CancellationToken token)
     {
-        ValidateRecipe(recipe.ExposureMs, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
+        ValidateRecipe(recipe.ExposureMs / 1000d, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
         await Panel.CloseAsync(check, progress, token); Panel.RequireDarkReady();
         interruptible = true;
         if (recipe.Temperature is { } temperature) await TemperatureAsync(temperature, check, token);
@@ -237,32 +244,48 @@ internal sealed class NinaCalibrationSession
     }
 
     private double? Rotation() => rotation() is { } angle && double.IsFinite(angle) ? Math.Round(angle, 1) : null;
-    private string FlatKey(ExposureRecipe r) => DirectorFlatCoverage.Hash(new
+    private NINA.Core.Model.Equipment.FilterInfo? FlatFilter(ExposureRecipe recipe)
     {
-        observingDate,
-        camera = configuration?.CameraId,
-        wheel = configuration?.FilterWheelId,
-        focalLength = profile.TelescopeSettings.FocalLength,
-        r.FilterId,
-        r.Binning,
-        r.Gain,
-        r.Offset,
-        r.ReadoutMode,
-        rotation = Rotation()
-    });
+        var position = configuration!.Filters.Single(f => f.Id == recipe.FilterId).Position;
+        return position is null ? null : profile.FilterWheelSettings.FilterWheelFilters.Single(f => f.Position == position);
+    }
+
+    private double? FixedFlatSeconds(ExposureRecipe recipe) =>
+        options.FixedFlatExposure ? options.FixedExposureFor(FlatFilter(recipe)?.Name ?? recipe.FilterId) : null;
+
+    private string FlatKey(ExposureRecipe r)
+    {
+        var setup = new
+        {
+            observingDate,
+            camera = configuration?.CameraId,
+            wheel = configuration?.FilterWheelId,
+            focalLength = profile.TelescopeSettings.FocalLength,
+            r.FilterId,
+            r.Binning,
+            r.Gain,
+            r.Offset,
+            r.ReadoutMode,
+            rotation = Rotation()
+        };
+        return FixedFlatSeconds(r) is { } seconds
+            ? DirectorFlatCoverage.Hash(new { setup, fixedExposureSeconds = seconds })
+            : DirectorFlatCoverage.Hash(setup);
+    }
     private int FlatCount(ExposureRecipe r) => coverage?.Count(FlatKey(r), options.FlatsPerFilter) ?? flatCounts.GetValueOrDefault(FlatKey(r));
 
     private async Task FlatAsync(ExposureRecipe recipe, Action check, CancellationToken token)
     {
         var key = FlatKey(recipe);
-        ValidateRecipe((ulong)Math.Round(options.FlatMinimumSeconds * 1000), recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
-        ValidateRecipe((ulong)Math.Round(options.FlatMaximumSeconds * 1000), recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
+        var filter = FlatFilter(recipe);
+        var filterName = filter?.Name ?? recipe.FilterId;
+        var fixedSeconds = options.FixedExposureFor(filterName);
+        ValidateRecipe(fixedSeconds ?? options.FlatMinimumSeconds, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
+        if (fixedSeconds is null) ValidateRecipe(options.FlatMaximumSeconds, recipe.Binning, recipe.Gain, recipe.Offset, recipe.ReadoutMode);
         await RestoreCameraAsync(check, token);
         await Panel.CloseAsync(check, progress, token);
         await SetReadoutAsync(recipe.ReadoutMode, check, token);
         interruptible = true;
-        var filterPosition = configuration!.Filters.Single(f => f.Id == recipe.FilterId).Position;
-        var filterName = profile.FilterWheelSettings.FilterWheelFilters.FirstOrDefault(f => f.Position == filterPosition)?.Name ?? recipe.FilterId;
         Notice($"Flat {FlatCount(recipe) + 1}/{options.FlatsPerFilter}: {filterName}");
         var sink = new NinaCalibrationSave(saves, profile, CaptureSequence.ImageTypes.FLAT, TimeSpan.FromSeconds(options.SaveTimeoutSeconds),
             path =>
@@ -272,8 +295,35 @@ internal sealed class NinaCalibrationSession
                 coverage?.Saved(key, options.FlatsPerFilter, recipe, filterName, Rotation(), path);
                 flatCounts[key] = flatCounts.GetValueOrDefault(key) + 1;
             });
-        var native = NinaSequencerDispatcher.Invoke(() =>
+        var native = NinaSequencerDispatcher.Invoke<SequentialContainer>(() =>
         {
+            var panelInfo = flatDevice!.GetInfo();
+            void Configure(TakeExposure exposure, SwitchFilter switchFilter)
+            {
+                exposure.Gain = recipe.Gain ?? -1;
+                exposure.Offset = recipe.Offset ?? -1;
+                exposure.Binning = new(recipe.Binning.X, recipe.Binning.Y);
+                switchFilter.Filter = filter;
+            }
+            if (fixedSeconds is { } seconds)
+            {
+                if (panelInfo.MinBrightness >= panelInfo.MaxBrightness)
+                    throw new InvalidOperationException("Fixed-exposure flats require a panel with adjustable brightness.");
+                var fixedFlat = new AutoBrightnessFlat(profiles, camera, imaging, sink.NativeMediator(), history, filters, flatDevice)
+                {
+                    MinBrightness = panelInfo.MinBrightness,
+                    MaxBrightness = panelInfo.MaxBrightness,
+                    KeepPanelClosed = true,
+                    HistogramTargetPercentage = 0.5,
+                    HistogramTolerancePercentage = 0.1,
+                    Attempts = 1,
+                    ErrorBehavior = InstructionErrorBehavior.AbortOnError
+                };
+                fixedFlat.GetIterations().Iterations = 1;
+                fixedFlat.GetExposureItem().ExposureTime = seconds;
+                Configure(fixedFlat.GetExposureItem(), fixedFlat.GetSwitchFilterItem());
+                return fixedFlat;
+            }
             var item = new AutoExposureFlat(profiles, camera, imaging, sink.NativeMediator(), history, filters, flatDevice!)
             {
                 MinExposure = options.FlatMinimumSeconds,
@@ -285,12 +335,7 @@ internal sealed class NinaCalibrationSession
                 ErrorBehavior = InstructionErrorBehavior.AbortOnError
             };
             item.GetIterations().Iterations = 1;
-            var exposure = item.GetExposureItem();
-            exposure.Gain = recipe.Gain ?? -1; exposure.Offset = recipe.Offset ?? -1;
-            exposure.Binning = new(recipe.Binning.X, recipe.Binning.Y);
-            var position = configuration!.Filters.Single(f => f.Id == recipe.FilterId).Position;
-            item.GetSwitchFilterItem().Filter = position is null ? null : profile.FilterWheelSettings.FilterWheelFilters.Single(f => f.Position == position);
-            var panelInfo = flatDevice!.GetInfo();
+            Configure(item.GetExposureItem(), item.GetSwitchFilterItem());
             item.GetSetBrightnessItem().Brightness = panelInfo.MinBrightness
                 + (int)Math.Round((panelInfo.MaxBrightness - panelInfo.MinBrightness) * options.FlatBrightness / 100d);
             return item;
