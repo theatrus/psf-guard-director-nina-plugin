@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Moq;
+using NINA.Core.Model;
 using NINA.Equipment.Equipment.MyFlatDevice;
 using NINA.Equipment.Interfaces;
 using NINA.Equipment.Interfaces.Mediator;
@@ -23,6 +24,7 @@ public class CalibrationProbe : DispatchProxy, IDisposable
     private IImageSaveMediator saves = null!;
     internal ConcurrentQueue<(string Type, string Path)> Saved { get; } = new();
     internal ConcurrentQueue<string> Captured { get; } = new();
+    private bool measurePanelBrightness;
     internal static (IImagingMediator, CalibrationProbe) Wrap(IImagingMediator imaging, IFlatDeviceMediator panel, IImageSaveMediator saves)
     {
         var proxy = Create<IImagingMediator, CalibrationProbe>();
@@ -76,12 +78,39 @@ public class CalibrationProbe : DispatchProxy, IDisposable
             ? Measure(task, image) : result;
     }
 
-    private static async Task<IRenderedImage> Measure(Task<IRenderedImage> task, IImageData image)
+    private async Task<IRenderedImage> Measure(Task<IRenderedImage> task, IImageData image)
     {
         var result = await task;
-        var half = (Math.Pow(2, image.Properties.BitDepth) - 1) / 2;
-        image.SetImageStatistics(Mock.Of<IImageStatistics>(s => s.Mean == half && s.Median == half && s.BitDepth == image.Properties.BitDepth));
+        var info = panel.GetInfo();
+        var dim = measurePanelBrightness && info.Brightness <= (info.MinBrightness + info.MaxBrightness) * 0.5 + 1;
+        var adu = (Math.Pow(2, image.Properties.BitDepth) - 1) * (dim ? 0.25 : 0.5);
+        image.SetImageStatistics(Mock.Of<IImageStatistics>(s => s.Mean == adu && s.Median == adu && s.BitDepth == image.Properties.BitDepth));
         return result;
+    }
+
+    internal async Task VerifyFixedFlatsAsync(DirectorFlatsItem flats, IImageDataFactory images, IProgress<ApplicationStatus> progress, CancellationToken token)
+    {
+        var originalCount = Saved.Count;
+        var originalCaptures = Captured.Count;
+        var firstFlat = Saved.First(s => s.Type == "FLAT");
+        var original = await images.CreateFromFile(firstFlat.Path, 16, false, NINA.Core.Enum.RawConverterEnum.FREEIMAGE, token);
+        flats.Options.FixedFlatExposure = true;
+        flats.Options.FlatExposureSeconds = 0.4;
+        flats.Options.NarrowbandFlatSeconds = 0.8;
+        flats.Options.NarrowbandFlatFilters = original.MetaData.FilterWheel.Filter;
+        measurePanelBrightness = true;
+        await flats.Execute(progress, token);
+        var added = Saved.Skip(originalCount).ToArray();
+        if (added.Length != 2 || Captured.Count - originalCaptures < 4)
+            throw new InvalidDataException("Expected brightness retries and two newly saved fixed-exposure flats.");
+        foreach (var (_, path) in added)
+        {
+            var image = await images.CreateFromFile(path, 16, false, NINA.Core.Enum.RawConverterEnum.FREEIMAGE, token);
+            if (image.MetaData.Image.ExposureTime != flats.Options.FixedExposureFor(image.MetaData.FilterWheel.Filter))
+                throw new InvalidDataException("The flat FITS exposure does not match the configured filter duration.");
+        }
+        await flats.Execute(progress, token);
+        if (Saved.Count != originalCount + 2) throw new InvalidDataException("Fixed-exposure flat coverage was not reused.");
     }
 
     internal async Task VerifyAsync(string directory, IImageDataFactory images, CancellationToken token)

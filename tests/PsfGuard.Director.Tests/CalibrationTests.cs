@@ -28,6 +28,43 @@ public sealed class CalibrationTests
     private static ExposureRecipe Recipe(ulong ms = 1000) => new("r", ms, "L", new(1, 1), 100, 30, 0, null);
 
     [Fact]
+    public void FixedFlatExposureIsOptInAndMatchesWholeFilterNames()
+    {
+        var item = new DirectorFlatsItem(null!);
+        Assert.Null(item.Options.FixedExposureFor("Ha"));
+        item.Options.FixedFlatExposure = true;
+        item.Options.FlatExposureSeconds = 1.25;
+        item.Options.NarrowbandFlatFilters = " Ha, O III ";
+        item.Options.NarrowbandFlatSeconds = 8;
+        var options = ((DirectorFlatsItem)item.Clone()).CaptureOptions();
+        Assert.Equal(8d, options.FixedExposureFor("ha"));
+        Assert.Equal(8d, options.FixedExposureFor("O III"));
+        Assert.Equal(1.25d, options.FixedExposureFor("Ha continuum"));
+        Assert.Equal(1.25d, options.FixedExposureFor(null));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(0)]
+    [InlineData(601)]
+    public void FixedFlatExposureValidatesOnlyTheSelectedSettings(double invalid)
+    {
+        var options = new DirectorSessionOptions
+        {
+            ScheduledFlats = true,
+            FixedFlatExposure = true,
+            FlatMinimumSeconds = invalid,
+            NarrowbandFlatSeconds = invalid
+        };
+        Assert.DoesNotContain(options.ValidateSettings(), s => s.Contains("lat exposure"));
+        options.NarrowbandFlatFilters = "Ha";
+        Assert.Contains(options.ValidateSettings(), s => s.Contains("Fixed flat exposures"));
+        options.NarrowbandFlatFilters = "";
+        options.FlatExposureSeconds = invalid;
+        Assert.Contains(options.ValidateSettings(), s => s.Contains("Fixed flat exposures"));
+    }
+
+    [Fact]
     public void FlatsInstructionCopiesSettingsAndRejectsParallelOrSessionPlacement()
     {
         var flats = new DirectorFlatsItem(null!);
