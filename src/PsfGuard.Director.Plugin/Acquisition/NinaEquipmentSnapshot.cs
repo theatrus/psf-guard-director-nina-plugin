@@ -110,7 +110,12 @@ internal sealed class NinaEquipmentSnapshot(IProfileService profiles, ICameraMed
             // exposes no usable control; never probe support with a write.
             if (gains.Length == 0 && !cameraInfo.CanGetGain && cameraInfo.GainMin == -1 && cameraInfo.GainMax == -1)
                 gain = new CameraControl.Unsupported();
-            else if (gains.Length == 0) gain = Range(cameraInfo.GainMin, cameraInfo.GainMax);
+            else if (gains.Length == 0)
+            {
+                if (!cameraInfo.CanGetGain && cameraInfo.GainMin == -1)
+                    throw new InvalidDataException($"NINA camera gain range {cameraInfo.GainMin}..{cameraInfo.GainMax} has an unknown lower limit.");
+                gain = Range("gain", cameraInfo.GainMin, cameraInfo.GainMax);
+            }
             else
             {
                 if (gains.Length > 256 || gains.Any(g => g < 0) || gains.Distinct().Count() != gains.Length)
@@ -118,7 +123,7 @@ internal sealed class NinaEquipmentSnapshot(IProfileService profiles, ICameraMed
                 gain = new CameraControl.Values(gains.Order().ToImmutableArray());
             }
         }
-        CameraControl offset = cameraInfo.CanSetOffset ? Range(cameraInfo.OffsetMin, cameraInfo.OffsetMax) : new CameraControl.Unsupported();
+        CameraControl offset = cameraInfo.CanSetOffset ? Range("offset", cameraInfo.OffsetMin, cameraInfo.OffsetMax) : new CameraControl.Unsupported();
         var minimum = ExposureLimit(cameraInfo.ExposureMin, roundUp: true);
         var maximum = ExposureLimit(cameraInfo.ExposureMax, roundUp: false);
         if (minimum > maximum) throw new InvalidDataException("NINA exposure interval has no supported millisecond duration.");
@@ -164,10 +169,11 @@ internal sealed class NinaEquipmentSnapshot(IProfileService profiles, ICameraMed
         return configuration with { Id = "nina-" + fingerprint };
     }
 
-    private static CameraControl Range(int minimum, int maximum)
+    private static CameraControl Range(string control, int minimum, int maximum)
     {
-        if (minimum < 0 || maximum < minimum) throw new InvalidDataException("NINA camera control range is not representable.");
-        return new CameraControl.Range(minimum, maximum);
+        var floor = Math.Max(0, minimum);
+        if (maximum < floor) throw new InvalidDataException($"NINA camera {control} range {minimum}..{maximum} has no supported non-negative values.");
+        return new CameraControl.Range(floor, maximum);
     }
 
     private static ulong ExposureLimit(double seconds, bool roundUp)

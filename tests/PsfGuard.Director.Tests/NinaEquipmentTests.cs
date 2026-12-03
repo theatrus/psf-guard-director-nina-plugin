@@ -146,7 +146,7 @@ public sealed class NinaEquipmentTests
             case "negative-gain": f.Camera.Gains = [-1]; break;
             case "duplicate-gain": f.Camera.Gains = [1, 1]; break;
             case "bad-range": f.Camera.Gains = []; f.Camera.GainMin = 10; f.Camera.GainMax = 1; break;
-            case "bad-offset": f.Camera.CanSetOffset = true; f.Camera.OffsetMin = -1; break;
+            case "bad-offset": f.Camera.CanSetOffset = true; f.Camera.OffsetMin = -10; f.Camera.OffsetMax = -1; break;
             case "nan-exposure": f.Camera.ExposureMin = double.NaN; break;
             case "tiny-exposure": f.Camera.ExposureMax = 0.0001; break;
             case "reversed-exposure": f.Camera.ExposureMin = 70; break;
@@ -174,6 +174,23 @@ public sealed class NinaEquipmentTests
         Assert.Null(result.Filters[0].Position);
         f.WheelSettings.SetupGet(p => p.Id).Returns("Wheel Driver");
         Assert.Throws<InvalidOperationException>(() => f.Read());
+    }
+
+    [Theory]
+    [InlineData(-25, 700, 0, 240)]
+    [InlineData(-1, 0, -10, 0)]
+    public void ContinuousControlsReportTheirNonNegativeInterval(int gainMin, int gainMax, int offsetMin, int offsetMax)
+    {
+        var f = new Fixture();
+        f.Camera.Gains = [];
+        f.Camera.CanGetGain = f.Camera.CanSetGain = f.Camera.CanSetOffset = true;
+        f.Camera.GainMin = (short)gainMin;
+        f.Camera.GainMax = (short)gainMax;
+        f.Camera.OffsetMin = (short)offsetMin;
+        f.Camera.OffsetMax = (short)offsetMax;
+        var result = f.Read();
+        Assert.Equal(new CameraControl.Range(0, gainMax), result.Gain);
+        Assert.Equal(new CameraControl.Range(0, offsetMax), result.Offset);
     }
 
     [Fact]
