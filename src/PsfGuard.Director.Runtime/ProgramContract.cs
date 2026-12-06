@@ -31,6 +31,7 @@ public sealed record DirectorTarget(string Id, string Name, uint IcrsRaMas, int 
     private const double MasPerDegree = 3_600_000.0;
 
     /// <summary>Whether the target moves against the stars.</summary>
+    [JsonIgnore]
     public bool Moves => Track is { IsDefaultOrEmpty: false };
 
     /// <summary>
@@ -39,11 +40,13 @@ public sealed record DirectorTarget(string Id, string Name, uint IcrsRaMas, int 
     /// the short way across 0 h. Before the track's first point or after its
     /// last, the nearest end. The same rule as the core's <c>Target::position_at</c>.
     /// </summary>
-    public (double RaDegrees, double DecDegrees) PositionAt(DateTimeOffset at)
+    public (double RaDegrees, double DecDegrees) PositionAt(DateTimeOffset at) =>
+        PositionAt((ulong)Math.Max(0, at.ToUnixTimeMilliseconds()));
+
+    public (double RaDegrees, double DecDegrees) PositionAt(ulong ms)
     {
         if (Track is not { IsDefaultOrEmpty: false } track)
             return (IcrsRaMas / MasPerDegree, IcrsDecMas / MasPerDegree);
-        var ms = (ulong)Math.Max(0, at.ToUnixTimeMilliseconds());
         if (ms <= track[0].AtMs) return track[0].Degrees;
         if (ms >= track[^1].AtMs) return track[^1].Degrees;
         var after = 1;

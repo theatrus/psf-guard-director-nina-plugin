@@ -49,9 +49,10 @@ internal sealed class NinaProgramCapture(NinaEquipmentSnapshot equipment, ICamer
             || configuration.Filters.Count(f => f.Id == recipe.FilterId) != 1
             || !Supported(configuration.Gain, recipe.Gain) || !Supported(configuration.Offset, recipe.Offset))
             throw new InvalidDataException("The capture recipe is not explicit and supported by the bound configuration.");
+        var position = target.PositionAt(binding.Attempt.ReservedAtMs);
         var intent = new CaptureIntent(captureId, local.ProfileId, binding.Ledger.RigId, binding.Ledger.ConfigurationId,
             binding.Ledger.AssignmentId, binding.Ledger.AssignmentRevision, binding.Attempt.GoalId, local.CameraDeviceId,
-            recipe.ExposureMs / 1000.0, target.Name, target.IcrsRaMas / 3600000.0, target.IcrsDecMas / 3600000.0,
+            recipe.ExposureMs / 1000.0, target.Name, position.RaDegrees, position.DecDegrees,
             target.PositionAngleMas is { } angle ? angle / 3600000.0 : null, recipe.Binning.X, recipe.Binning.Y,
             recipe.Gain ?? -1, recipe.Offset ?? -1,
             new(binding.Ledger.LedgerId, target.Id, recipe.Id, recipe.FilterId, recipe.ReadoutMode));

@@ -31,16 +31,17 @@ internal sealed class DirectorSchedulerEvents(IMessageBroker? broker, Func<bool>
     }
 
     internal async Task TargetStartingAsync(DirectorTarget target, ExposureRecipe recipe, string projectName,
-        string filterName, DateTimeOffset end)
+        string filterName, DateTimeOffset end, ulong? planningNowMs = null)
     {
         if (!IsEnabled()) return;
+        var position = planningNowMs is { } now ? target.PositionAt(now) : target.PositionAt(clock.GetUtcNow());
         // TS publishes NewTargetStart once per visit, then TargetStart for each
         // exposure plan (including its target preparation and native triggers).
         if (targetId != target.Id || waitReason is not null)
-            await PublishAsync(TargetMessage("NewTargetStart", target, recipe, projectName, filterName, end));
+            await PublishAsync(TargetMessage("NewTargetStart", target, recipe, projectName, filterName, end, position));
         targetId = target.Id;
         waitReason = null;
-        await PublishAsync(TargetMessage("TargetStart", target, recipe, projectName, filterName, end));
+        await PublishAsync(TargetMessage("TargetStart", target, recipe, projectName, filterName, end, position));
     }
 
     internal async Task WaitingAsync(string reason, TimeSpan nextCheck)
@@ -64,12 +65,12 @@ internal sealed class DirectorSchedulerEvents(IMessageBroker? broker, Func<bool>
     }
 
     private Message TargetMessage(string topic, DirectorTarget target, ExposureRecipe recipe, string projectName,
-        string filterName, DateTimeOffset end) => new($"TargetScheduler-{topic}", target.Name, 2,
+        string filterName, DateTimeOffset end, (double RaDegrees, double DecDegrees) position) => new($"TargetScheduler-{topic}", target.Name, 2,
             clock.GetUtcNow(), correlation, end, new Dictionary<string, object>
             {
                 ["ProjectName"] = projectName,
                 ["TargetName"] = target.Name,
-                ["Coordinates"] = new Coordinates(target.IcrsRaMas / 3600000d, target.IcrsDecMas / 3600000d,
+                ["Coordinates"] = new Coordinates(position.RaDegrees, position.DecDegrees,
                     Epoch.J2000, Coordinates.RAType.Degrees),
                 ["Rotation"] = target.PositionAngleMas is { } angle ? angle / 3600000d : double.NaN,
                 ["ExposureFilterName"] = filterName,

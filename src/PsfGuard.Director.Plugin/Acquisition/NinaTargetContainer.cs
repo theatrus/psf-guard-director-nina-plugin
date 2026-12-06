@@ -21,12 +21,12 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
     private readonly double longitude;
     private readonly double elevation;
     private readonly TimeProvider clock;
-    private readonly double aimRaDegrees;
-    private readonly double aimDecDegrees;
+    private double aimRaDegrees;
+    private double aimDecDegrees;
     private int entered;
 
     internal NinaTargetContainer(IProfileService profiles, Guid profileId, DirectorTarget expected,
-        NighttimeData nighttime, TimeProvider clock)
+        NighttimeData nighttime, TimeProvider clock, ulong? planningNowMs = null)
     {
         ArgumentNullException.ThrowIfNull(nighttime);
         ArgumentNullException.ThrowIfNull(expected);
@@ -40,7 +40,7 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
             || string.IsNullOrWhiteSpace(expected.Id) || string.IsNullOrWhiteSpace(expected.Name))
             throw new ArgumentException("An explicit profile and valid immutable target are required.");
         // A comet is aimed where it is now; a fixed target where it always is.
-        (aimRaDegrees, aimDecDegrees) = expected.PositionAt(clock.GetUtcNow());
+        (aimRaDegrees, aimDecDegrees) = planningNowMs is { } now ? expected.PositionAt(now) : expected.PositionAt(clock.GetUtcNow());
         latitude = profile.AstrometrySettings.Latitude;
         longitude = profile.AstrometrySettings.Longitude;
         elevation = profile.AstrometrySettings.Elevation;
@@ -61,8 +61,21 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
         ValidateContext();
     }
 
-    /// <summary>Where this context points, in ICRS degrees: a comet's place when the context was made.</summary>
+    /// <summary>Where this context points, in ICRS degrees.</summary>
     internal (double RaDegrees, double DecDegrees) Aim => (aimRaDegrees, aimDecDegrees);
+
+    // Hooks keep one context for a visit. Update it only from a matching center
+    // after it succeeds, leaving every issued operation's own context immutable.
+    internal void AdoptCometCenter(NinaTargetContainer centered)
+    {
+        if (entered != 0 || !expected.Moves || expected != centered.expected || profileId != centered.profileId)
+            throw new InvalidOperationException("The comet center does not match this visit.");
+        ValidateContext();
+        centered.ValidateContext();
+        (aimRaDegrees, aimDecDegrees) = centered.Aim;
+        target.InputCoordinates = new InputCoordinates(new Coordinates(aimRaDegrees, aimDecDegrees, Epoch.J2000, Coordinates.RAType.Degrees));
+        ValidateContext();
+    }
 
     public InputTarget Target
     {

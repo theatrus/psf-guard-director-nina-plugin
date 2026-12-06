@@ -47,6 +47,23 @@ public sealed class NinaTargetContainerTests
         f.Container.ValidateContext();
     }
 
+    [Fact]
+    public void RecenterUpdatesExistingHookContextUsingPlannerTime()
+    {
+        var comet = new DirectorTarget("comet", "Comet", 0, 0, null,
+            [new(1000, 36000000, 7200000), new(3000, 43200000, 14400000)]);
+        using var f = new Fixture(comet);
+        var hook = new SequentialContainer();
+        f.Container.Add(hook);
+        var centered = new NinaTargetContainer(f.Profiles.Object, f.Profile.Object.Id, comet, f.Nighttime, f.Clock, 2000);
+        Assert.NotEqual(centered.Aim, f.Container.Aim);
+        f.Container.AdoptCometCenter(centered);
+        var coordinates = ItemUtility.RetrieveContextCoordinates(hook).Coordinates;
+        Assert.Equal(11, coordinates.RADegrees, 9);
+        Assert.Equal(3, coordinates.Dec, 9);
+        f.Container.ValidateContext();
+    }
+
     [Theory]
     [InlineData("ra")]
     [InlineData("dec")]

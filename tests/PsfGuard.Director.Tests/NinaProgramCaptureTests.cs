@@ -9,12 +9,16 @@ namespace PsfGuard.Director.Tests;
 
 public sealed partial class NinaCaptureTests
 {
-    [Fact]
-    public async Task RealRustPreparedReservationFlowsThroughNativeAdapterAndBackToLedger()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealRustPreparedReservationFlowsThroughNativeAdapterAndBackToLedger(bool moving)
     {
         using var f = new Fixture();
         var source = Bound(f);
         source = source with { Target = source.Target with { PositionAngleMas = null } };
+        if (moving)
+            source = source with { Target = source.Target with { Track = [new(1000, 36000000, 7200000), new(100000, 43200000, 14400000)] } };
         var request = PlannerTests.Request();
         var assignment = request.Assignment with
         {
@@ -49,6 +53,8 @@ public sealed partial class NinaCaptureTests
             await f.Enqueued.Task.WaitAsync(TimeSpan.FromSeconds(5));
             f.Saved();
             var saved = await task;
+            Assert.Equal(moving, binding.Target.Moves);
+            Assert.Equal(source.Target.PositionAt(binding.Attempt.ReservedAtMs), (saved.Intent.RaDegrees, saved.Intent.DecDegrees));
             Assert.Equal(assignment.Revision, saved.Intent.AssignmentRevision);
             Assert.Equal(binding.Ledger.LedgerId, saved.Intent.Program!.LedgerId);
             Assert.Null((await runtime.RecordAsync(binding.Attempt.CaptureId, new LedgerEvidence.Saved("image", (ulong)saved.TotalMs!.Value))).Error);
