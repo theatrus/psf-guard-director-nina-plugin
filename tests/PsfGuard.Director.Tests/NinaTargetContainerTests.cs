@@ -34,6 +34,19 @@ public sealed class NinaTargetContainerTests
         f.Container.ValidateContext();
     }
 
+    [Fact]
+    public void AMovingTargetIsAimedWhereItsTrackIsWhenTheVisitStarts()
+    {
+        var now = (ulong)new DateTimeOffset(2026, 9, 26, 1, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        DirectorTrackPoint[] track = [new(now - 3600000, 36000000, 7200000), new(now + 3600000, 43200000, 14400000)];
+        using var f = new Fixture(new("comet", "Comet", 0, 0, null, [.. track]));
+        var context = ItemUtility.RetrieveContextCoordinates(f.Container);
+        Assert.Equal(11.0, context.Coordinates.RADegrees, 9);
+        Assert.Equal(3.0, context.Coordinates.Dec, 9);
+        Assert.Equal((11.0, 3.0), (Math.Round(f.Container.Aim.RaDegrees, 9), Math.Round(f.Container.Aim.DecDegrees, 9)));
+        f.Container.ValidateContext();
+    }
+
     [Theory]
     [InlineData("ra")]
     [InlineData("dec")]

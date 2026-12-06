@@ -22,6 +22,11 @@ namespace PsfGuard.Director.Plugin.Acquisition;
 [Export(typeof(DirectorAcquisition))]
 public sealed partial class DirectorAcquisition
 {
+    /// <summary>
+    /// How far a comet may move from the last center before Director centers on
+    /// it again: the same 3 arcminutes the pointing check allows.
+    /// </summary>
+    internal const double CometReaimDegrees = 0.05;
     private readonly IProfileService profiles;
     private readonly ICameraMediator camera;
     private readonly ITelescopeMediator telescope;
@@ -400,6 +405,8 @@ public sealed partial class DirectorAcquisition
         }
         var rig = pairing.Binding.RigId.ToString("D");
         DirectorTarget? target = null;
+        // Where the mount was last centered for a comet, in ICRS degrees.
+        (double RaDegrees, double DecDegrees)? cometAim = null;
         string? lastLoggedPhase = null;
         var launched = false;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -949,16 +956,21 @@ public sealed partial class DirectorAcquisition
                     // Resolve the core's choice, never sort targets in the adapter.
                     var selected = program.Bindings.Single(b => b.GoalId == decision.GoalId);
                     target = program.Targets.Single(t => t.Id == selected.TargetId);
-                    if (!targetContexts.TryGetValue(target.Id, out context))
+                    if (target.Moves && !configuration.EnableSlewCenter)
+                        throw PolicyStop($"{target.Name} moves against the stars. Set Slew and center to Director defaults in the Director Session, so each visit centers on where it is then.");
+                    // A comet's context is made again for each visit, aimed where the comet is then.
+                    if (!targetContexts.TryGetValue(target.Id, out context)
+                        || target.Moves && previousPointing?.Target.Id != target.Id)
                     {
                         context = new NinaTargetContainer(profiles, profile, target, nighttime.Calculate(), TimeProvider.System);
                         context.AttachNewParent(container);
-                        targetContexts.Add(target.Id, context);
+                        targetContexts[target.Id] = context;
                     }
                     var selectedTarget = target;
                     var selectedContext = context;
                     container.ShowSky(context.Target.DeepSkyObject, context.NighttimeData);
                     var newTarget = previousPointing?.Target.Id != target.Id;
+                    if (newTarget) cometAim = null;
                     // Centering and autofocus also take light exposures.
                     await calibration.PrepareLightsAsync(Check, operations.Token);
                     current = Snapshot();
@@ -1040,6 +1052,8 @@ public sealed partial class DirectorAcquisition
                         }
                         if (issued.Fence.Completion?.Outcome is not PreparationOutcome.Succeeded)
                             throw new InvalidOperationException("Native preparation failed.");
+                        if (selectedTarget.Moves && next is PreparationNext.Run { Command.Operation: PreparationOperation.Center })
+                            cometAim = block.Aim;
                         if (next is PreparationNext.Run { Command.Operation: PreparationOperation.Dither })
                             filterCounts[program.Recipes.Single(r => r.Id == selected.RecipeId).FilterId] = 0;
                     }
@@ -1053,6 +1067,16 @@ public sealed partial class DirectorAcquisition
                     }
                     canRepairPointing = true;
                     CheckPointing();
+                    if (target.Moves && cometAim is { } aimed
+                        && Separation(target.PositionAt(DateTimeOffset.UtcNow), aimed) > CometReaimDegrees)
+                    {
+                        // The comet has moved off the last center: point at it again
+                        // before the next exposure. Nothing was reserved yet.
+                        Require(await runtime.ClosePreparationAsync(id, lifetime.Token));
+                        previousPointing = null;
+                        container.RecordAction(target.Name, "Pointing", "The comet moved from the last center. Centering on it again.");
+                        continue;
+                    }
                     if (options.CheckInOnTarget && newTarget) QueueCheckIn();
                     if (recovery is not null) await recovery.RefreshAsync(lifetime.Token);
                     current = Snapshot();
@@ -1569,12 +1593,18 @@ public sealed partial class DirectorAcquisition
             if (!info.Connected || info.DeviceId != equipmentBinding.TelescopeDeviceId || info.Slewing)
                 throw new InvalidOperationException("Prepared telescope is unavailable or moving.");
             var p = telescope.GetCurrentPosition().Transform(Epoch.J2000);
-            var expected = new Coordinates(target.IcrsRaMas / 3600000.0, target.IcrsDecMas / 3600000.0, Epoch.J2000, Coordinates.RAType.Degrees);
+            // A comet is checked against where the mount was centered on it.
+            var (aimRa, aimDec) = target.Moves ? cometAim ?? target.PositionAt(DateTimeOffset.UtcNow)
+                : (target.IcrsRaMas / 3600000.0, target.IcrsDecMas / 3600000.0);
+            var expected = new Coordinates(aimRa, aimDec, Epoch.J2000, Coordinates.RAType.Degrees);
             var separation = (p - expected).Distance.Degree;
             if (!double.IsFinite(p.RA) || !double.IsFinite(p.Dec) || !double.IsFinite(separation))
                 throw new InvalidOperationException("The mount did not report valid pointing coordinates.");
             if (separation > 0.05) throw new NinaPointingOffsetException(separation * 60);
         }
+        static double Separation((double RaDegrees, double DecDegrees) left, (double RaDegrees, double DecDegrees) right) =>
+            (new Coordinates(left.RaDegrees, left.DecDegrees, Epoch.J2000, Coordinates.RAType.Degrees)
+                - new Coordinates(right.RaDegrees, right.DecDegrees, Epoch.J2000, Coordinates.RAType.Degrees)).Distance.Degree;
         NinaTargetContainer TargetBlock()
         {
             var block = new NinaTargetContainer(profiles, profile, target ?? throw new InvalidOperationException("No selected target."), nighttime.Calculate(), TimeProvider.System);
