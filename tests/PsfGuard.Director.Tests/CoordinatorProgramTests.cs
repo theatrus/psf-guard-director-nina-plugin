@@ -88,7 +88,7 @@ public sealed class CoordinatorProgramTests
             Assert.Contains($"catalog_id={Binding.CatalogId:D}", request.RequestUri.Query);
             Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
             Assert.Equal("secret-test-token", request.Headers.Authorization.Parameter);
-            Assert.Equal("director_project_meridian_v1", Assert.Single(request.Headers.GetValues("X-PSF-Guard-Plugin-Capabilities")));
+            Assert.Equal("director_project_meridian_v1,director_comet_tracks_v1", Assert.Single(request.Headers.GetValues("X-PSF-Guard-Plugin-Capabilities")));
             Assert.Empty(request.Headers.IfNoneMatch);
             return Task.FromResult(Response(body));
         });
