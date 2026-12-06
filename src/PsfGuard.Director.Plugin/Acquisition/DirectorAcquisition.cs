@@ -1199,14 +1199,23 @@ public sealed partial class DirectorAcquisition
                         if (recovery.Record.Snapshot.Phase is not RecoveryPhase.Holding) break;
                     }
                     if (recovery.Record.Snapshot.Phase is not RecoveryPhase.Holding) break;
+                    // A quality hold can outlast the useful pointing. Check before
+                    // claiming a probe and again after inherited triggers run.
+                    Check(); CheckPointing(beforeExposure: true);
                     var attempt = Guid.NewGuid().ToString("D");
                     var granted = await recovery.BeginProbeAsync(attempt, operations.Token);
                     if (granted.Issued is not { } issued) break;
                     var block = TargetBlock();
-                    var probe = new NinaExposureItem(original with { CaptureId = Guid.Parse(attempt), QualityProbe = true }, adapter,
+                    var probe = new NinaExposureItem(original with
+                    {
+                        CaptureId = Guid.Parse(attempt),
+                        QualityProbe = true,
+                        RaDegrees = block.Aim.RaDegrees,
+                        DecDegrees = block.Aim.DecDegrees
+                    }, adapter,
                         dispatch.Probe(original.GoalId, binding.Recipe, granted, () =>
                         {
-                            Check(); CheckPointing(); native?.CheckTriggers(); block.ValidateContext();
+                            Check(); CheckPointing(beforeExposure: true); native?.CheckTriggers(); block.ValidateContext();
                             capture.CheckPrepared(binding, equipmentBinding);
                             if (telescope.GetInfo().AtPark || telescope.GetInfo().Slewing || !telescope.GetInfo().TrackingEnabled)
                                 throw new InvalidOperationException("Mount is not ready for the quality probe.");

@@ -26,6 +26,23 @@ public sealed class CoordinatorAllocationTests
         CoordinatorAllocation.Read(CoordinatorAllocation.Wrap(value), Endpoint.AbsoluteUri, Binding, ClientId, Configuration, now);
 
     [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(1, 0, false)]
+    [InlineData(0, 1, false)]
+    public void CometTrackMustCoverTheAllocation(int late, int early, bool complete)
+    {
+        var a = Allocation();
+        var p = a.Snapshot.Program;
+        var target = p.Targets[0] with
+        {
+            Track = [new(p.Assignment.ValidFromMs + (ulong)late, 100, 0), new(p.Assignment.ExpiresAtMs - (ulong)early, 200, 0)]
+        };
+        var grant = a with { Snapshot = a.Snapshot with { Program = p with { Targets = [target] } } };
+        if (complete) Assert.NotNull(Read(grant));
+        else Assert.Throws<CoordinatorIntakeException>(() => Read(grant));
+    }
+
+    [Theory]
     [InlineData("client")]
     [InlineData("profile")]
     [InlineData("rig")]
