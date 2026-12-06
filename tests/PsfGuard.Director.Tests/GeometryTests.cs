@@ -37,6 +37,36 @@ public sealed partial class GeometryTests
         ["info"] = ProgramContract.Encode(new LedgerIdentity("3924de93-0f42-4b12-8036-66aa03fabdd0", "assignment", 9007199254740993UL, "rig-test", "config"))
     };
 
+    [Theory]
+    [InlineData(false, PlannerAction.Acquire)]
+    [InlineData(true, PlannerAction.Wait)]
+    public async Task BundledPlannerChecksCometAltitudeAtExposureTime(bool moving, PlannerAction expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("director-comet-geometry-");
+        var program = Program();
+        // At this site the midpoint position is nearly 7 degrees high, but
+        // the comet dips below the 6 degree horizon during the first minute.
+        if (moving)
+            program = program with
+            {
+                Targets = [program.Targets[0] with
+                {
+                    Track = [new(Start, 298800000, -18000000), new(Start + 15000, 298800000, -32400000),
+                        new(Start + 30000, 298800000, -18000000), new(Start + 60000, 298800000, -18000000)]
+                }]
+            };
+        var constraints = Constraints() with { Rig = Constraints().Rig with { MinimumAltitudeDegrees = 6 } };
+        var state = State() with { NowMs = Start + 15000 };
+        try
+        {
+            await using var runtime = new RuntimeController(ProcessTests.BundleDirectory, directory.FullName);
+            await runtime.StartAsync("rig-test");
+            Assert.Null((await runtime.OpenGeometryAsync(program, constraints, state)).Error);
+            Assert.Equal(expected, (await runtime.EvaluateGeometryAsync(constraints, state)).Value!.Action);
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact]
     public async Task RealGeometryRecoveryKeepsOperationAndCaptureEvidence()
     {
