@@ -4,11 +4,15 @@ param(
     [Parameter(Mandatory)][string]$NinaDirectory,
     [Parameter(Mandatory)][string]$PluginZip,
     [switch]$AscomSequence,
+    [switch]$CometTrack,
     [switch]$DocumentationOnly,
     [string]$CoordinatorFixture,
     [string]$ArtifactDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts')
 )
 $ErrorActionPreference = 'Stop'
+if ($CometTrack -and (!$AscomSequence -or $CoordinatorFixture -or $DocumentationOnly)) {
+    throw 'CometTrack requires the standalone ASCOM sequence.'
+}
 if ($DocumentationOnly -and !$AscomSequence) { throw 'DocumentationOnly requires an isolated simulator profile.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $nina = Join-Path (Resolve-Path -LiteralPath $NinaDirectory) 'NINA.exe'
@@ -22,6 +26,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Isolation hook build failed.' }
 $builtHook = Join-Path $hookOutput 'NinaIsolation.dll'
 $root = Join-Path $ArtifactDirectory "nina-smoke-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $root | Out-Null
+if ($CometTrack) { New-Item -ItemType File -Path (Join-Path $root 'comet-track') | Out-Null }
 if ($CoordinatorFixture) {
     if (!$AscomSequence) { throw 'Coordinator receipt testing requires -AscomSequence.' }
     Copy-Item -LiteralPath (Resolve-Path -LiteralPath $CoordinatorFixture).Path -Destination (Join-Path $root 'coordinator-fixture.json')

@@ -140,6 +140,10 @@ internal static class CoordinatorProgramContract
         }
         var goals = Ids(program.Assignment.Goals.Select(g => g.Id));
         var targets = Ids(program.Targets.Select(t => t.Id));
+        foreach (var target in program.Targets)
+            if (target.Track is { } track && (track.Length < 2
+                || track[0].AtMs > program.Assignment.ValidFromMs || track[^1].AtMs < program.Assignment.ExpiresAtMs))
+                throw new InvalidDataException("The comet track does not cover the full observing window.");
         var recipes = Ids(program.Recipes.Select(r => r.Id));
         if (program.ObservingPreferences is { } preferences && (preferences.SchemaVersion != 1
             || !goals.SetEquals(preferences.Bindings.Keys) || preferences.Policies.Count == 0

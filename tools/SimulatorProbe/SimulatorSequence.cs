@@ -339,6 +339,17 @@ public sealed class SimulatorSequence : SequenceItem
             var programTarget = new DirectorTarget("smoke-target", "Director ASCOM Smoke",
                 (uint)((ulong)Math.Round(catalogTarget.RA * 15 * 3600000) % 1296000000),
                 checked((int)Math.Round(catalogTarget.Dec * 3600000)), phd2 is null ? null : 30 * 3600000U);
+            if (coordinator is null && File.Exists(Path.Combine(root, "comet-track")))
+            {
+                // Keep the track close to the simulated mount but distinct from the catalog position.
+                var ra = programTarget.IcrsRaMas;
+                var dec = programTarget.IcrsDecMas;
+                programTarget = programTarget with
+                {
+                    Track = [new(started, (ra + 30000) % 1296000000U, dec), new(started + 180000, (ra + 90000) % 1296000000U, dec)]
+                };
+                Step("Testing a moving comet through the geometry ledger and native exposure hooks");
+            }
             var program = new DirectorProgram(1, assignment, equipment, [programTarget],
                 Enumerable.Range(0, 3).Select(i => new ExposureRecipe($"recipe-{i}", 1000, $"filter-{i}", new(1, 1), null, null, 0, null)).ToImmutableArray(),
                 Enumerable.Range(0, 3).Select(i => new GoalBinding($"filter-{i}", programTarget.Id, $"recipe-{i}")).ToImmutableArray());
@@ -1275,7 +1286,13 @@ public sealed class SimulatorSequence : SequenceItem
                     ?? throw new InvalidDataException("New capture binding is missing.");
                 Step($"Capturing simulator exposure {captures.Count + 1}/3");
                 sessionContainer.Report(sessionContainer.Display with { Goal = selected.GoalId, Operation = $"Exposure {captures.Count + 1}/3" });
-                var hookBlock = new NinaTargetContainer(profiles, profileId, programTarget, nighttime.Calculate(), TimeProvider.System);
+                var hookTime = NowMs();
+                var hookBlock = new NinaTargetContainer(profiles, profileId, programTarget, nighttime.Calculate(), TimeProvider.System, hookTime);
+                if (programTarget.Moves)
+                {
+                    NinaSequencerDispatcher.Invoke(() => sessionTarget.AdoptCometCenter(hookBlock));
+                    await sessionHooks.SelectTargetAsync(programTarget.Id, sessionTarget, progress, lifetime.Token);
+                }
                 var checkCapture = nativeDispatch.Capture(preparationId, reservation, () =>
                 {
                     hookBlock.ValidateContext();
@@ -1291,7 +1308,7 @@ public sealed class SimulatorSequence : SequenceItem
                 hookBlock.AttachNewParent(sessionContainer);
                 hookBlock.Add(exposureBlock);
                 exposureBlock.Add(exposureItem);
-                var hook = new ExposureHook(exposureItem, programTarget, after => exposureHooks.Add($"{(after ? "after" : "before")}:{captureId}"));
+                var hook = new ExposureHook(exposureItem, programTarget, hookTime, after => exposureHooks.Add($"{(after ? "after" : "before")}:{captureId}"));
                 hookBlock.Add(hook);
                 try { await hookBlock.Run(progress, lifetime.Token); }
                 finally
@@ -1307,6 +1324,8 @@ public sealed class SimulatorSequence : SequenceItem
                     throw new InvalidOperationException("Native exposure or inherited hooks did not finish successfully.", exposureItem.ExecutionError);
                 if (evidence.Phase != CapturePhase.Saved || !File.Exists(evidence.SavedPath))
                     throw new IOException("Capture has no confirmed file.");
+                if (binding.Target != programTarget || programTarget.PositionAt(binding.Attempt.ReservedAtMs) != (evidence.Intent.RaDegrees, evidence.Intent.DecDegrees))
+                    throw new InvalidDataException("Capture position does not match the target at reservation.");
                 var restored = await imageFactory.CreateFromFile(evidence.SavedPath, 16, false, RawConverterEnum.FREEIMAGE, lifetime.Token);
                 if (!restored.MetaData.GenericHeaders.OfType<StringMetaDataHeader>().Any(h =>
                         h.Key == NinaCaptureAdapter.CaptureIdHeader && h.Value.Trim() == captureId)
@@ -1573,7 +1592,7 @@ public sealed class SimulatorSequence : SequenceItem
         }
     }
 
-    private sealed class ExposureHook(NinaExposureItem exposure, DirectorTarget expected, Action<bool> observe) : NINA.Sequencer.Trigger.SequenceTrigger
+    private sealed class ExposureHook(NinaExposureItem exposure, DirectorTarget expected, ulong hookTime, Action<bool> observe) : NINA.Sequencer.Trigger.SequenceTrigger
     {
         private int calls;
         public override object Clone() => throw new NotSupportedException("Test-only transient hook.");
@@ -1584,9 +1603,10 @@ public sealed class SimulatorSequence : SequenceItem
         {
             token.ThrowIfCancellationRequested();
             var native = NINA.Sequencer.Utility.ItemUtility.RetrieveContextCoordinates(context);
+            var aim = expected.PositionAt(hookTime);
             if (native is null || native.Coordinates.Epoch != Epoch.J2000
-                || native.Coordinates.RADegrees != expected.IcrsRaMas / 3600000.0
-                || native.Coordinates.Dec != expected.IcrsDecMas / 3600000.0
+                || native.Coordinates.RA != aim.RaDegrees / 15.0
+                || native.Coordinates.Dec != aim.DecDegrees
                 || !native.PositionAngle.Equals(expected.PositionAngleMas is { } angle ? angle / 3600000.0 : double.NaN))
                 throw new InvalidOperationException("Native hook did not receive the immutable target context.");
             var after = calls++ != 0;

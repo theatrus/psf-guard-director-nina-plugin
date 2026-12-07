@@ -15,6 +15,23 @@ public sealed class DirectorSchedulerEventsTests
     private static readonly ExposureRecipe Recipe = new("ha", 120_500, "filter-1", new(2, 2), 100, 30, 0, null);
 
     [Fact]
+    public async Task BothVisitMessagesUseTheCometPositionAtPlannerTime()
+    {
+        var messages = new ConcurrentQueue<IMessage>();
+        var broker = Broker(m => { messages.Enqueue(m); return Task.CompletedTask; });
+        await using var events = new DirectorSchedulerEvents(broker, () => true);
+        var comet = Target with { Track = [new(1000, 36000000, 7200000), new(3000, 43200000, 14400000)] };
+        await events.TargetStartingAsync(comet, Recipe, "Comet", "Ha", DateTimeOffset.UtcNow.AddHours(1), 2000);
+        Assert.Equal(2, messages.Count);
+        Assert.All(messages, m =>
+        {
+            var coordinates = Assert.IsType<Coordinates>(m.CustomHeaders["Coordinates"]);
+            Assert.Equal(11, coordinates.RADegrees, 9);
+            Assert.Equal(3, coordinates.Dec, 9);
+        });
+    }
+
+    [Fact]
     public void CompatibilityIsOffByDefaultAndStoredPerProfile()
     {
         var profile = new Mock<IProfile>();

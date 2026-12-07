@@ -21,10 +21,12 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
     private readonly double longitude;
     private readonly double elevation;
     private readonly TimeProvider clock;
+    private double aimRaDegrees;
+    private double aimDecDegrees;
     private int entered;
 
     internal NinaTargetContainer(IProfileService profiles, Guid profileId, DirectorTarget expected,
-        NighttimeData nighttime, TimeProvider clock)
+        NighttimeData nighttime, TimeProvider clock, ulong? planningNowMs = null)
     {
         ArgumentNullException.ThrowIfNull(nighttime);
         ArgumentNullException.ThrowIfNull(expected);
@@ -37,6 +39,8 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
             || expected.IcrsDecMas is < -324000000 or > 324000000 || expected.PositionAngleMas >= 1296000000
             || string.IsNullOrWhiteSpace(expected.Id) || string.IsNullOrWhiteSpace(expected.Name))
             throw new ArgumentException("An explicit profile and valid immutable target are required.");
+        // A comet is aimed where it is now; a fixed target where it always is.
+        (aimRaDegrees, aimDecDegrees) = planningNowMs is { } now ? expected.PositionAt(now) : expected.PositionAt(clock.GetUtcNow());
         latitude = profile.AstrometrySettings.Latitude;
         longitude = profile.AstrometrySettings.Longitude;
         elevation = profile.AstrometrySettings.Elevation;
@@ -47,13 +51,29 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
         target = new InputTarget(Angle.ByDegree(latitude), Angle.ByDegree(longitude), horizon)
         {
             TargetName = expected.Name,
-            InputCoordinates = new InputCoordinates(new Coordinates(expected.IcrsRaMas / 3600000.0,
-                expected.IcrsDecMas / 3600000.0, Epoch.J2000, Coordinates.RAType.Degrees)),
+            InputCoordinates = new InputCoordinates(new Coordinates(aimRaDegrees,
+                aimDecDegrees, Epoch.J2000, Coordinates.RAType.Degrees)),
             PositionAngle = expected.PositionAngleMas is { } angle ? angle / 3600000.0 : double.NaN
         };
         deepSkyObject = target.DeepSkyObject;
         NighttimeData = nighttime;
         Name = expected.Name;
+        ValidateContext();
+    }
+
+    /// <summary>Where this context points, in ICRS degrees.</summary>
+    internal (double RaDegrees, double DecDegrees) Aim => (aimRaDegrees, aimDecDegrees);
+
+    // Hooks keep one context for a visit. Update it only from a matching center
+    // after it succeeds, leaving every issued operation's own context immutable.
+    internal void AdoptCometCenter(NinaTargetContainer centered)
+    {
+        if (entered != 0 || !expected.Moves || expected != centered.expected || profileId != centered.profileId)
+            throw new InvalidOperationException("The comet center does not match this visit.");
+        ValidateContext();
+        centered.ValidateContext();
+        (aimRaDegrees, aimDecDegrees) = centered.Aim;
+        target.InputCoordinates = new InputCoordinates(new Coordinates(aimRaDegrees, aimDecDegrees, Epoch.J2000, Coordinates.RAType.Degrees));
         ValidateContext();
     }
 
@@ -86,7 +106,7 @@ internal sealed class NinaTargetContainer : SequentialContainer, IDeepSkyObjectC
     }
 
     private bool Matches(Coordinates? coordinates) => coordinates is not null && coordinates.Epoch == Epoch.J2000
-        && coordinates.RA == expected.IcrsRaMas / 3600000.0 / 15.0 && coordinates.Dec == expected.IcrsDecMas / 3600000.0;
+        && coordinates.RA == aimRaDegrees / 15.0 && coordinates.Dec == aimDecDegrees;
 
     public override Task Execute(IProgress<ApplicationStatus> progress, CancellationToken token)
     {

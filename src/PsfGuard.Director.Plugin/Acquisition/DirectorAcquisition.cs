@@ -22,6 +22,11 @@ namespace PsfGuard.Director.Plugin.Acquisition;
 [Export(typeof(DirectorAcquisition))]
 public sealed partial class DirectorAcquisition
 {
+    /// <summary>
+    /// How far a comet may move from the last center before Director centers on
+    /// it again: the same 3 arcminutes the pointing check allows.
+    /// </summary>
+    internal const double CometReaimDegrees = 0.05;
     private readonly IProfileService profiles;
     private readonly ICameraMediator camera;
     private readonly ITelescopeMediator telescope;
@@ -400,6 +405,8 @@ public sealed partial class DirectorAcquisition
         }
         var rig = pairing.Binding.RigId.ToString("D");
         DirectorTarget? target = null;
+        // Where the mount was last centered for a comet, in ICRS degrees.
+        (double RaDegrees, double DecDegrees)? cometAim = null;
         string? lastLoggedPhase = null;
         var launched = false;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -949,9 +956,11 @@ public sealed partial class DirectorAcquisition
                     // Resolve the core's choice, never sort targets in the adapter.
                     var selected = program.Bindings.Single(b => b.GoalId == decision.GoalId);
                     target = program.Targets.Single(t => t.Id == selected.TargetId);
+                    if (target.Moves && !configuration.EnableSlewCenter)
+                        throw PolicyStop($"{target.Name} moves against the stars. Set Slew and center to Director defaults in the Director Session, so each visit centers on where it is then.");
                     if (!targetContexts.TryGetValue(target.Id, out context))
                     {
-                        context = new NinaTargetContainer(profiles, profile, target, nighttime.Calculate(), TimeProvider.System);
+                        context = new NinaTargetContainer(profiles, profile, target, nighttime.Calculate(), TimeProvider.System, allocation.PlanningNowMs);
                         context.AttachNewParent(container);
                         targetContexts.Add(target.Id, context);
                     }
@@ -959,6 +968,7 @@ public sealed partial class DirectorAcquisition
                     var selectedContext = context;
                     container.ShowSky(context.Target.DeepSkyObject, context.NighttimeData);
                     var newTarget = previousPointing?.Target.Id != target.Id;
+                    if (newTarget) cometAim = null;
                     // Centering and autofocus also take light exposures.
                     await calibration.PrepareLightsAsync(Check, operations.Token);
                     current = Snapshot();
@@ -982,14 +992,14 @@ public sealed partial class DirectorAcquisition
                     if (!began.Created) throw new InvalidOperationException("Preparation is not new.");
                     var recipe = program.Recipes.Single(r => r.Id == selected.RecipeId);
                     var selectedGoal = assignment.Goals.Single(g => g.Id == decision.GoalId);
-                    var planningNow = Now();
+                    var planningNow = allocation.PlanningNowMs;
                     var eligibleEnd = selectedGoal.EligibleWindows.Where(w => w.StartMs <= planningNow && w.EndMs > planningNow)
                         .Select(w => w.EndMs).DefaultIfEmpty(assignment.ExpiresAtMs).Min();
                     var eventEnd = Math.Min(eligibleEnd, assignment.ExpiresAtMs);
                     await schedulerEvents.TargetStartingAsync(target, recipe,
                         allocation.Envelope.Snapshot.Links.Single(l => l.GoalId == decision.GoalId).ProjectName,
                         equipmentBinding.Filters.Single(f => f.Id == recipe.FilterId).ExpectedName ?? "Light",
-                        DateTimeOffset.UtcNow + window.Remaining(TimeSpan.FromMilliseconds(eventEnd > planningNow ? eventEnd - planningNow : 0)));
+                        DateTimeOffset.UtcNow + window.Remaining(TimeSpan.FromMilliseconds(eventEnd > planningNow ? eventEnd - planningNow : 0)), planningNow);
                     var reselect = false;
                     while (true)
                     {
@@ -1040,6 +1050,11 @@ public sealed partial class DirectorAcquisition
                         }
                         if (issued.Fence.Completion?.Outcome is not PreparationOutcome.Succeeded)
                             throw new InvalidOperationException("Native preparation failed.");
+                        if (selectedTarget.Moves && next is PreparationNext.Run { Command.Operation: PreparationOperation.Center })
+                        {
+                            NinaSequencerDispatcher.Invoke(() => selectedContext.AdoptCometCenter(block));
+                            cometAim = block.Aim;
+                        }
                         if (next is PreparationNext.Run { Command.Operation: PreparationOperation.Dither })
                             filterCounts[program.Recipes.Single(r => r.Id == selected.RecipeId).FilterId] = 0;
                     }
@@ -1052,7 +1067,8 @@ public sealed partial class DirectorAcquisition
                         continue;
                     }
                     canRepairPointing = true;
-                    CheckPointing();
+                    // Use the same bounded recenter path before reservation and at dispatch.
+                    CheckPointing(beforeExposure: true);
                     if (options.CheckInOnTarget && newTarget) QueueCheckIn();
                     if (recovery is not null) await recovery.RefreshAsync(lifetime.Token);
                     current = Snapshot();
@@ -1069,7 +1085,7 @@ public sealed partial class DirectorAcquisition
                     var captureBlock = TargetBlock();
                     var exposure = new NinaExposureItem(capture, reservation, binding, equipmentBinding, dispatch.Capture(id, reservation, () =>
                     {
-                        captureBlock.ValidateContext(); Check(); CheckPointing();
+                        captureBlock.ValidateContext(); Check(); CheckPointing(beforeExposure: true);
                         calibration.Panel.RequireLightsReady();
                         if (camera.GetInfo().IsExposing) throw new InvalidOperationException("Camera is already exposing.");
                         if (telescope.GetInfo().AtPark || telescope.GetInfo().Slewing || !telescope.GetInfo().TrackingEnabled)
@@ -1183,14 +1199,23 @@ public sealed partial class DirectorAcquisition
                         if (recovery.Record.Snapshot.Phase is not RecoveryPhase.Holding) break;
                     }
                     if (recovery.Record.Snapshot.Phase is not RecoveryPhase.Holding) break;
+                    // A quality hold can outlast the useful pointing. Check before
+                    // claiming a probe and again after inherited triggers run.
+                    Check(); CheckPointing(beforeExposure: true);
                     var attempt = Guid.NewGuid().ToString("D");
                     var granted = await recovery.BeginProbeAsync(attempt, operations.Token);
                     if (granted.Issued is not { } issued) break;
                     var block = TargetBlock();
-                    var probe = new NinaExposureItem(original with { CaptureId = Guid.Parse(attempt), QualityProbe = true }, adapter,
+                    var probe = new NinaExposureItem(original with
+                    {
+                        CaptureId = Guid.Parse(attempt),
+                        QualityProbe = true,
+                        RaDegrees = block.Aim.RaDegrees,
+                        DecDegrees = block.Aim.DecDegrees
+                    }, adapter,
                         dispatch.Probe(original.GoalId, binding.Recipe, granted, () =>
                         {
-                            Check(); CheckPointing(); native?.CheckTriggers(); block.ValidateContext();
+                            Check(); CheckPointing(beforeExposure: true); native?.CheckTriggers(); block.ValidateContext();
                             capture.CheckPrepared(binding, equipmentBinding);
                             if (telescope.GetInfo().AtPark || telescope.GetInfo().Slewing || !telescope.GetInfo().TrackingEnabled)
                                 throw new InvalidOperationException("Mount is not ready for the quality probe.");
@@ -1561,7 +1586,7 @@ public sealed partial class DirectorAcquisition
             return new(g.Configuration, g.Constraints, new(rig, configuration.Id, allocation.PlanningNowMs, Math.Min(planningNightEnd, assignment.ExpiresAtMs),
                 interlock.Read().Safety, true, false, constraintBinding.MeridianExclusion, planningNightEnd));
         }
-        void CheckPointing()
+        void CheckPointing(bool beforeExposure = false)
         {
             native?.CheckTriggers();
             if (target is null) throw new InvalidOperationException("No core-selected target.");
@@ -1569,15 +1594,20 @@ public sealed partial class DirectorAcquisition
             if (!info.Connected || info.DeviceId != equipmentBinding.TelescopeDeviceId || info.Slewing)
                 throw new InvalidOperationException("Prepared telescope is unavailable or moving.");
             var p = telescope.GetCurrentPosition().Transform(Epoch.J2000);
-            var expected = new Coordinates(target.IcrsRaMas / 3600000.0, target.IcrsDecMas / 3600000.0, Epoch.J2000, Coordinates.RAType.Degrees);
+            // A comet is checked against where the mount was centered on it.
+            var (aimRa, aimDec) = cometAim ?? target.PositionAt(allocation.PlanningNowMs);
+            var expected = new Coordinates(aimRa, aimDec, Epoch.J2000, Coordinates.RAType.Degrees);
             var separation = (p - expected).Distance.Degree;
             if (!double.IsFinite(p.RA) || !double.IsFinite(p.Dec) || !double.IsFinite(separation))
                 throw new InvalidOperationException("The mount did not report valid pointing coordinates.");
-            if (separation > 0.05) throw new NinaPointingOffsetException(separation * 60);
+            if (separation > CometReaimDegrees) throw new NinaPointingOffsetException(separation * 60);
+            // An inherited trigger can delay dispatch well past reservation.
+            if (beforeExposure && target.Moves)
+                NinaPointingRecovery.CheckCometDrift(target, cometAim, allocation.PlanningNowMs);
         }
         NinaTargetContainer TargetBlock()
         {
-            var block = new NinaTargetContainer(profiles, profile, target ?? throw new InvalidOperationException("No selected target."), nighttime.Calculate(), TimeProvider.System);
+            var block = new NinaTargetContainer(profiles, profile, target ?? throw new InvalidOperationException("No selected target."), nighttime.Calculate(), TimeProvider.System, allocation.PlanningNowMs);
             block.AttachNewParent(container); return block;
         }
         async Task RunItem(NinaTargetContainer block, NINA.Sequencer.SequenceItem.SequenceItem item, CancellationToken ct)

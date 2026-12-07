@@ -20,7 +20,65 @@ public sealed record DirectorPreferenceProvenance([property: JsonConverter(typeo
     DirectorPreferenceSource Importance, DirectorPreferenceSource MinimumDwellMs, DirectorPreferenceSource SwitchMargin);
 public sealed record DirectorResolvedPolicy(uint SchemaVersion, DirectorObservingPolicy Policy, DirectorPreferenceProvenance Provenance,
     DirectorObservingPolicy Global, DirectorPreferenceSource GlobalSource, ImmutableArray<DirectorPreferenceLayer> Layers);
-public sealed record DirectorTarget(string Id, string Name, uint IcrsRaMas, int IcrsDecMas, uint? PositionAngleMas);
+/// <summary>
+/// A target to point at. A comet also has a <see cref="Track"/>: its positions
+/// over the program in time order, so each slew points where the comet is then.
+/// The fixed position is the comet's place partway through the program.
+/// </summary>
+public sealed record DirectorTarget(string Id, string Name, uint IcrsRaMas, int IcrsDecMas, uint? PositionAngleMas,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<DirectorTrackPoint>? Track = null)
+{
+    private const double MasPerDegree = 3_600_000.0;
+
+    /// <summary>Whether the target moves against the stars.</summary>
+    [JsonIgnore]
+    public bool Moves => Track is { IsDefaultOrEmpty: false };
+
+    /// <summary>
+    /// Where the target is at <paramref name="at"/> in ICRS degrees: the fixed
+    /// position, or the track interpolated between its two nearest points,
+    /// the short way across 0 h. Before the track's first point or after its
+    /// last, the nearest end. The same rule as the core's <c>Target::position_at</c>.
+    /// </summary>
+    public (double RaDegrees, double DecDegrees) PositionAt(DateTimeOffset at) =>
+        PositionAt((ulong)Math.Max(0, at.ToUnixTimeMilliseconds()));
+
+    public (double RaDegrees, double DecDegrees) PositionAt(ulong ms)
+    {
+        if (Track is not { IsDefaultOrEmpty: false } track)
+            return (IcrsRaMas / MasPerDegree, IcrsDecMas / MasPerDegree);
+        if (ms <= track[0].AtMs) return track[0].Degrees;
+        if (ms >= track[^1].AtMs) return track[^1].Degrees;
+        var after = 1;
+        while (track[after].AtMs <= ms) after++;
+        var (start, end) = (track[after - 1], track[after]);
+        var fraction = (double)(ms - start.AtMs) / (end.AtMs - start.AtMs);
+        var (fromRa, fromDec) = start.Degrees;
+        var (toRa, toDec) = end.Degrees;
+        var raStep = Modulo(toRa - fromRa + 180.0, 360.0) - 180.0;
+        return (Modulo(fromRa + raStep * fraction, 360.0), fromDec + (toDec - fromDec) * fraction);
+    }
+
+    private static double Modulo(double value, double divisor) => ((value % divisor) + divisor) % divisor;
+
+    // ImmutableArray compares by reference; two reads of one program must be equal.
+    public bool Equals(DirectorTarget? other) => other is not null && Id == other.Id && Name == other.Name
+        && IcrsRaMas == other.IcrsRaMas && IcrsDecMas == other.IcrsDecMas && PositionAngleMas == other.PositionAngleMas
+        && (Track, other.Track) switch
+        {
+            (null, null) => true,
+            ({ } left, { } right) => left.SequenceEqual(right),
+            _ => false,
+        };
+
+    public override int GetHashCode() => HashCode.Combine(Id, Name, IcrsRaMas, IcrsDecMas, PositionAngleMas, Track?.Length ?? -1);
+}
+
+/// <summary>Where a moving target is at one moment, in Unix milliseconds and ICRS milliarcseconds.</summary>
+public readonly record struct DirectorTrackPoint(ulong AtMs, uint IcrsRaMas, int IcrsDecMas)
+{
+    internal (double RaDegrees, double DecDegrees) Degrees => (IcrsRaMas / 3_600_000.0, IcrsDecMas / 3_600_000.0);
+}
 public readonly record struct CameraBinning(short X, short Y);
 public sealed record DirectorFilter(string Id, short? Position);
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "support")]

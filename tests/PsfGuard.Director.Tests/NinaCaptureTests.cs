@@ -25,6 +25,21 @@ namespace PsfGuard.Director.Tests;
 public sealed partial class NinaCaptureTests
 {
     [Fact]
+    public async Task DelayedQualityProbeDoesNotExposeAfterCometLeavesTheCenteredField()
+    {
+        using var f = new Fixture();
+        var target = new DirectorTarget("target", "Comet", 0, 0, null,
+            [new(1000, 0, 0), new(61000, 360000, 0)]);
+        var center = target.PositionAt(1000);
+        await Assert.ThrowsAsync<NinaPointingOffsetException>(() => f.RunQuality(true, authorize: _ =>
+        {
+            NinaPointingRecovery.CheckCometDrift(target, center, 61000);
+            return Task.CompletedTask;
+        }));
+        f.Imaging.Verify(x => x.CaptureImage(It.IsAny<CaptureSequence>(), It.IsAny<CancellationToken>(), It.IsAny<IProgress<ApplicationStatus>>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
     public async Task PointingRefusalBeforeCameraDispatchCanSettleOnlyItsOwnAttempt()
     {
         using var f = new Fixture();
@@ -910,7 +925,7 @@ public sealed partial class NinaCaptureTests
 
         public Task<CaptureEvidence> Run(Func<CancellationToken, Task>? authorize = null, CancellationToken token = default) =>
             adapter.CaptureAsync(Intent, NativeDispatchTest.After(authorize), Progress, token);
-        public Task<CaptureEvidence> RunQuality(bool probe, bool extendedMetrics = true)
+        public Task<CaptureEvidence> RunQuality(bool probe, bool extendedMetrics = true, Func<CancellationToken, Task>? authorize = null)
         {
             Profile.SetupGet(x => x.ImageSettings).Returns(Mock.Of<IImageSettings>());
             Image.SetupGet(x => x.Properties).Returns(new ImageProperties(1000, 1000, 16, false, 10, 20));
@@ -932,7 +947,7 @@ public sealed partial class NinaCaptureTests
                 QualityProbe = probe,
                 Program = new(Guid.NewGuid().ToString("D"), "target", "recipe", "L", 0)
             },
-                NativeDispatchTest.After(null), Progress, CancellationToken.None);
+                NativeDispatchTest.After(authorize), Progress, CancellationToken.None);
         }
         public Task<CaptureEvidence?> Reconcile(string? id = null) => adapter.ReconcileInterruptedAsync(id ?? Intent.CaptureId.ToString("D"), CancellationToken.None);
         public Task<CaptureEvidence?> PointingRefusal(string? id = null) => adapter.ReadPointingRefusalAsync(id ?? Intent.CaptureId.ToString("D"), CancellationToken.None);
