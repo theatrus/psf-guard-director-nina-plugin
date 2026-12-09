@@ -251,7 +251,7 @@ public sealed class NinaGeometryDispatchTests
     [InlineData(true, "canceled")]
     public async Task DelayedTriggerRefreshesRecoveryBeforeDispatchWithoutRevivingStoppedWork(bool capture, string condition)
     {
-        await using var f = await Fixture.CreateAsync(recovery: true);
+        await using var f = await Fixture.CreateAsync(recovery: true, durationMs: 1_800_000);
         var reservation = capture ? await f.ReserveAsync() : null;
         using var cancellation = new CancellationTokenSource();
         var refreshes = 0;
@@ -267,9 +267,10 @@ public sealed class NinaGeometryDispatchTests
                 throw new InvalidOperationException("Imaging cannot continue.");
         });
         var check = capture ? guard.Capture("prep", reservation!) : guard.Pending(f.Next);
-        // Simulate the time spent in an inherited autofocus trigger, after issue.
-        f.State = f.State with { NowMs = Start + 31000, Safety = condition == "unsafe" ? PlannerSafety.Unsafe : PlannerSafety.Safe };
-        clock.Ticks = TimeSpan.FromSeconds(31).Ticks;
+        // An inherited cloud hold and recenter can exceed a 17-minute exposure budget.
+        const ulong delayMs = 18 * 60 * 1000;
+        f.State = f.State with { NowMs = Start + delayMs, Safety = condition == "unsafe" ? PlannerSafety.Unsafe : PlannerSafety.Safe };
+        clock.Ticks = TimeSpan.FromMilliseconds(delayMs).Ticks;
         if (condition == "stopped")
             await f.Runtime.ApplyRecoveryAsync(new("night", f.Program.Configuration.Id, "stop", 1, Start,
                 new(PlannerSafety.Safe, RecoveryMotion.Permitted), new RecoveryEvent.StopNight()));
@@ -472,7 +473,7 @@ public sealed class NinaGeometryDispatchTests
         internal PreparationNext.Run Next = null!;
         internal readonly RecoveryClock RecoveryClock;
 
-        private Fixture(bool recovery, long? recoveryOffset)
+        private Fixture(bool recovery, long? recoveryOffset, ulong durationMs)
         {
             RecoveryClock = new() { Now = checked((ulong)((long)Start + (recoveryOffset ?? 0))) };
             Runtime = recovery ? new(ProcessTests.BundleDirectory, directory.FullName,
@@ -486,27 +487,27 @@ public sealed class NinaGeometryDispatchTests
             {
                 ConfigurationId = configuration.Id,
                 ValidFromMs = Start,
-                ExpiresAtMs = Start + 60000,
-                Goals = [baseline.Assignment.Goals[0] with { AttemptsRemaining = 1, EligibleWindows = [new(Start, Start + 60000)] }]
+                ExpiresAtMs = Start + durationMs,
+                Goals = [baseline.Assignment.Goals[0] with { AttemptsRemaining = 1, EligibleWindows = [new(Start, Start + durationMs)] }]
             };
             Program = new(1, assignment, configuration, [new("target", "M42", 298800000, -18000000, null)],
                 [new("recipe", 1000, "filter-l", new(1, 1), 40, null, 1, null)], [new("goal", "target", "recipe")]);
             Constraints = new(1, new("rig-test", configuration.Id, 1, new(35, -120, 1000),
-                new(0, 0, 0, Start, Start + 120001), new DirectorHorizon.FixedMinimum(), -89, 89, new(0, 0)), [new("goal", -89, 89, 0)]);
-            State = baseline.State with { ConfigurationId = configuration.Id, NowMs = Start, ConditionsValidUntilMs = Start + 120000 };
+                new(0, 0, 0, Start, Start + durationMs + 60001), new DirectorHorizon.FixedMinimum(), -89, 89, new(0, 0)), [new("goal", -89, 89, 0)]);
+            State = baseline.State with { ConfigurationId = configuration.Id, NowMs = Start, ConditionsValidUntilMs = Start + durationMs + 60000 };
         }
 
-        internal static async Task<Fixture> CreateAsync(CancellationToken token = default, bool recovery = false, long? recoveryOffset = null)
+        internal static async Task<Fixture> CreateAsync(CancellationToken token = default, bool recovery = false, long? recoveryOffset = null, ulong durationMs = 60000)
         {
-            var f = new Fixture(recovery, recoveryOffset);
+            var f = new Fixture(recovery, recoveryOffset, durationMs);
             try
             {
                 await f.Runtime.StartAsync("rig-test", token);
                 if (recovery)
                 {
                     var recoveryStart = f.RecoveryClock.Now;
-                    var identity = new RecoveryIdentity("rig-test", f.Program.Configuration.Id, "night", recoveryStart, recoveryStart + 60000);
-                    var policy = new RecoveryPolicy(1, RecoveryQualityMode.Pause, 1, 1, 1, 20000, 2, 10000, 30000, recoveryStart + 60000, 3, 3, true);
+                    var identity = new RecoveryIdentity("rig-test", f.Program.Configuration.Id, "night", recoveryStart, recoveryStart + durationMs);
+                    var policy = new RecoveryPolicy(1, RecoveryQualityMode.Pause, 1, 1, 1, 20000, 2, 10000, 30000, recoveryStart + durationMs, 3, 3, true);
                     Assert.Null((await f.Runtime.OpenRecoveryAsync(identity, policy, recoveryStart)).Error);
                     Assert.Null((await f.Runtime.ApplyRecoveryAsync(new("night", identity.ConfigurationId, "tick", 0, recoveryStart,
                         new(PlannerSafety.Safe, RecoveryMotion.Permitted), new RecoveryEvent.Tick()))).Error);

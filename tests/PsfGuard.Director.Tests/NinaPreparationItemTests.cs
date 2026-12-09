@@ -222,6 +222,18 @@ public sealed class NinaPreparationItemTests
     }
 
     [Fact]
+    public async Task PreparationTimeoutReachesNativeActionWithoutCancelingSequence()
+    {
+        using var parent = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var fence = new NinaOperationFence(new Fixture().Command, NativeDispatchTest.Allow, TimeProvider.System,
+            executionTimeout: TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fence.ExecuteAsync(ct => Task.Delay(Timeout.Infinite, ct), parent.Token));
+        Assert.IsType<PreparationOutcome.Uncertain>(fence.Completion!.Outcome);
+        Assert.False(parent.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task ConcurrentEntryDoesNotReplaceInFlightEvidenceOrRepeatWork()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -229,9 +241,9 @@ public sealed class NinaPreparationItemTests
         var clock = new ManualClock();
         var f = new Fixture();
         var fence = new NinaOperationFence(f.Command, NativeDispatchTest.Allow, clock);
-        var run = fence.ExecuteAsync(async () => { entered.SetResult(); await finish.Task; clock.Milliseconds += 31; }, default);
+        var run = fence.ExecuteAsync(async _ => { entered.SetResult(); await finish.Task; clock.Milliseconds += 31; }, default);
         await entered.Task;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fence.ExecuteAsync(() => throw new Exception("Repeated"), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fence.ExecuteAsync(_ => throw new Exception("Repeated"), default));
         Assert.Null(fence.Completion);
         finish.SetResult();
         await run;

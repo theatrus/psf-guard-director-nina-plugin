@@ -17,6 +17,58 @@ namespace PsfGuard.Director.Tests;
 public sealed partial class NinaCaptureTests
 {
     [Fact]
+    public async Task LongInheritedHoldDoesNotSpendExposureTimeOrSkipFinalChecks()
+    {
+        using var f = new Fixture();
+        var binding = Bound(f);
+        var order = new List<string>();
+        var item = new NinaExposureItem(f.BoundCapture, Created(binding), binding, f.Local,
+            ct => { ct.ThrowIfCancellationRequested(); order.Add("validate"); return NativeDispatchTest.Allow(ct); })
+        {
+            ExecutionTimeout = TimeSpan.FromSeconds(1),
+            OnExecuting = () => order.Add("execute")
+        };
+        var outer = new SequentialContainer();
+        var inner = new SequentialContainer();
+        outer.Add(inner);
+        inner.Add(item);
+        var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        using var night = new NinaNightWindow(now, now + 30_000, TimeProvider.System).UntilEnd(default);
+        var hold = new Mock<ISequenceTrigger>();
+        hold.Setup(x => x.ShouldTrigger(It.IsAny<ISequenceItem>(), It.IsAny<ISequenceItem>()))
+            .Returns<ISequenceItem, ISequenceItem>((_, next) => ReferenceEquals(next, item));
+        hold.Setup(x => x.Run(It.IsAny<ISequenceContainer>(), It.IsAny<IProgress<ApplicationStatus>>(), It.IsAny<CancellationToken>()))
+            .Returns<ISequenceContainer, IProgress<ApplicationStatus>, CancellationToken>(async (_, _, ct) =>
+            {
+                await Task.Delay(1200, ct);
+                order.Add("resumed");
+            });
+        outer.Add(hold.Object);
+        var run = outer.Run(f.Progress, night.Token);
+        await f.Enqueued.Task.WaitAsync(TimeSpan.FromSeconds(6));
+        f.Saved();
+        await run;
+        Assert.Equal(new[] { "resumed", "execute", "validate" }, order);
+        Assert.Equal(CapturePhase.Saved, item.Evidence!.Phase);
+    }
+
+    [Fact]
+    public async Task ExposureStillTimesOutDuringDispatchWithoutCancelingParent()
+    {
+        using var f = new Fixture();
+        var binding = Bound(f);
+        using var parent = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var item = new NinaExposureItem(f.BoundCapture, Created(binding), binding, f.Local, async ct =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new InvalidOperationException();
+        }) { ExecutionTimeout = TimeSpan.FromMilliseconds(100) };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => item.Execute(f.Progress, parent.Token));
+        Assert.False(parent.IsCancellationRequested);
+        Assert.False(f.Enqueued.Task.IsCompleted);
+    }
+
+    [Fact]
     public async Task ExposureItemRunsInheritedHooksBeforeFinalValidationAndAfterSave()
     {
         using var f = new Fixture();
