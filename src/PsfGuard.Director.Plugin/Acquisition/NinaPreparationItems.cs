@@ -15,7 +15,7 @@ internal sealed record NinaIssuedItem(SequenceItem Item, NinaOperationFence Fenc
 
 // Transient native items only: no MEF export, serialization or cloned authority.
 internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMediator camera, IFilterWheelMediator wheel,
-    NinaEquipmentSnapshot equipment, TimeProvider clock, ITelescopeMediator? telescope = null)
+    NinaEquipmentSnapshot equipment, TimeProvider clock, ITelescopeMediator? telescope = null, TimeSpan? executionTimeout = null)
 {
     internal NinaIssuedItem Create(PreparationNext next, DirectorProgram program, NinaEquipmentBinding local,
         Func<CancellationToken, Task<Action>> revalidateAtDispatch,
@@ -72,7 +72,7 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
                 if (info.IsMoving || info.SelectedFilter is not { } selected || selected.Position != expected.Position || selected.Name != expected.ExpectedName)
                     throw new InvalidOperationException("NINA did not report the requested settled filter.");
             }
-        });
+        }, executionTimeout);
         item = command.Operation switch
         {
             PreparationOperation.Center when nativeImaging is not null && telescope is not null && local.TelescopeDeviceId is not null =>
@@ -126,7 +126,7 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
         public override int Attempts { get => 1; set => RequireSingleAttempt(value); }
         public override object Clone() => throw new NotSupportedException("Issued Director operations cannot be cloned.");
         public override Task Execute(IProgress<ApplicationStatus> progress, CancellationToken token) =>
-            fence.ExecuteAsync(() => base.Execute(progress, token), token);
+            fence.ExecuteAsync(ct => base.Execute(progress, ct), token);
     }
 
     private sealed class IssuedReadout(ICameraMediator camera, NinaOperationFence fence) : SetReadoutMode(camera)
@@ -134,7 +134,7 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
         public override int Attempts { get => 1; set => RequireSingleAttempt(value); }
         public override object Clone() => throw new NotSupportedException("Issued Director operations cannot be cloned.");
         public override Task Execute(IProgress<ApplicationStatus> progress, CancellationToken token) =>
-            fence.ExecuteAsync(() => base.Execute(progress, token), token);
+            fence.ExecuteAsync(ct => base.Execute(progress, ct), token);
     }
 
     private sealed class IssuedUnpark : UnparkScope
@@ -147,12 +147,12 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
         public override int Attempts { get => 1; set => RequireSingleAttempt(value); }
         public override object Clone() => throw new NotSupportedException("Issued Director operations cannot be cloned.");
         public override Task Execute(IProgress<ApplicationStatus> progress, CancellationToken token) =>
-            fence.ExecuteAsync(async () =>
+            fence.ExecuteAsync(async ct =>
             {
-                await base.Execute(progress, token);
-                token.ThrowIfCancellationRequested();
+                await base.Execute(progress, ct);
+                ct.ThrowIfCancellationRequested();
                 checkContext();
-                await NinaMountTracking.StartSiderealAsync(telescope, checkContext, progress, token);
+                await NinaMountTracking.StartSiderealAsync(telescope, checkContext, progress, ct);
             }, token);
     }
 
@@ -161,7 +161,7 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
         public override int Attempts { get => 1; set => RequireSingleAttempt(value); }
         public override object Clone() => throw new NotSupportedException("Issued Director operations cannot be cloned.");
         public override Task Execute(IProgress<ApplicationStatus> progress, CancellationToken token) =>
-            fence.ExecuteAsync(() => Task.CompletedTask, token);
+            fence.ExecuteAsync(_ => Task.CompletedTask, token);
     }
 
     private sealed class IssuedBeforeTarget(NinaOperationFence fence,
@@ -170,7 +170,7 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
         public override int Attempts { get => 1; set => RequireSingleAttempt(value); }
         public override object Clone() => throw new NotSupportedException("Issued Director operations cannot be cloned.");
         public override Task Execute(IProgress<ApplicationStatus> progress, CancellationToken token) =>
-            fence.ExecuteAsync(() => run(progress, token), token);
+            fence.ExecuteAsync(ct => run(progress, ct), token);
     }
 
     private static void RequireSingleAttempt(int attempts)
@@ -180,16 +180,19 @@ internal sealed class NinaPreparationItems(IProfileService profiles, ICameraMedi
 }
 
 internal sealed class NinaOperationFence(PreparationCommand command, Func<CancellationToken, Task<Action>> revalidate, TimeProvider clock,
-    Action? verifyCompletion = null)
+    Action? verifyCompletion = null, TimeSpan? executionTimeout = null)
 {
     private int invoked;
     private PreparationCompletion? completion;
     internal PreparationCompletion? Completion => Volatile.Read(ref completion);
 
-    internal async Task ExecuteAsync(Func<Task> nativeAction, CancellationToken token)
+    internal async Task ExecuteAsync(Func<CancellationToken, Task> nativeAction, CancellationToken parent)
     {
         if (Interlocked.Exchange(ref invoked, 1) != 0)
             throw new InvalidOperationException("This issued Director operation has already entered dispatch.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(parent);
+        if (executionTimeout is { } timeout) deadline.CancelAfter(timeout);
+        var token = deadline.Token;
         var started = clock.GetTimestamp();
         var dispatched = false;
         PreparationOutcome outcome = new PreparationOutcome.Failed("dispatch_not_entered");
@@ -200,7 +203,7 @@ internal sealed class NinaOperationFence(PreparationCommand command, Func<Cancel
             token.ThrowIfCancellationRequested();
             finalDispatch();
             dispatched = true;
-            await nativeAction().ConfigureAwait(false);
+            await nativeAction(token).ConfigureAwait(false);
             verifyCompletion?.Invoke();
             token.ThrowIfCancellationRequested();
             outcome = new PreparationOutcome.Succeeded();

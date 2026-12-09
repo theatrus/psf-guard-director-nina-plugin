@@ -51,6 +51,8 @@ internal sealed class NinaExposureItem : SequenceItem, IExposureItem
     public int Offset { get; set; }
     public string ImageType { get; set; }
     public BinningMode Binning { get; set; }
+    internal TimeSpan ExecutionTimeout { get; init; } = Timeout.InfiniteTimeSpan;
+    internal Action? OnExecuting { get; init; }
     internal CaptureEvidence? Evidence => Volatile.Read(ref evidence);
     internal Exception? ExecutionError => Volatile.Read(ref executionError);
 
@@ -68,7 +70,11 @@ internal sealed class NinaExposureItem : SequenceItem, IExposureItem
             throw new InvalidOperationException("This reserved Director exposure has already entered execution.");
         try
         {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(ExecutionTimeout);
+            deadline.Token.ThrowIfCancellationRequested();
             CheckSettings();
+            OnExecuting?.Invoke();
             var saved = await capture(async cancellation =>
             {
                 var finalDispatch = await revalidate(cancellation).ConfigureAwait(false);
@@ -79,7 +85,7 @@ internal sealed class NinaExposureItem : SequenceItem, IExposureItem
                     CheckSettings();
                     finalDispatch();
                 };
-            }, progress, token).ConfigureAwait(false);
+            }, progress, deadline.Token).ConfigureAwait(false);
             Volatile.Write(ref evidence, saved);
         }
         catch (Exception error)

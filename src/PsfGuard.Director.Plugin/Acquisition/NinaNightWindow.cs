@@ -22,5 +22,14 @@ internal sealed class NinaNightWindow(ulong start, ulong end, TimeProvider clock
         return now >= End ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Math.Min(maximum.TotalMilliseconds, End - now));
     }
 
+    internal CancellationTokenSource UntilEnd(CancellationToken token)
+    {
+        var remaining = Remaining(TimeSpan.MaxValue);
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (remaining == TimeSpan.Zero) deadline.Cancel();
+        else deadline.CancelAfter(remaining);
+        return deadline;
+    }
+
     internal Task WaitAsync(TimeSpan maximum, CancellationToken token) => Task.Delay(Remaining(maximum), clock, token);
 }

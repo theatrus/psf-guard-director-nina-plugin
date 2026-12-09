@@ -861,7 +861,8 @@ public sealed partial class DirectorAcquisition
             { CollectQuality = options.Quality != DirectorQualityPolicy.Off };
             var qualityStore = options.Quality == DirectorQualityPolicy.Off ? null : new QualityReferenceStore(Path.Combine(recoveryDirectory, "quality"), night, runtime);
             var capture = new NinaProgramCapture(equipmentReader, camera, filters, adapter);
-            var preparation = new NinaPreparationItems(profiles, camera, filters, equipmentReader, allocation.PlanningClock, telescope);
+            var preparation = new NinaPreparationItems(profiles, camera, filters, equipmentReader, allocation.PlanningClock, telescope,
+                TimeSpan.FromSeconds(options.HookTimeoutSeconds));
             var dispatch = new NinaGeometryDispatch(runtime, Snapshot, Check,
                 refreshRecovery: recovery is null ? null : ct => recovery.RefreshAsync(ct));
             var interruptedSequenceTrigger = false;
@@ -1030,9 +1031,7 @@ public sealed partial class DirectorAcquisition
                                 if (previousPointing?.Target.Id != selectedTarget.Id) filterCounts.Clear();
                                 previousPointing = new(configuration.Id, selectedTarget);
                             }, native is null ? null : (operation, p, ct) => native.PrepareAsync(operation, block, p, ct));
-                        using var operationDeadline = CancellationTokenSource.CreateLinkedTokenSource(operations.Token);
-                        operationDeadline.CancelAfter(window.Remaining(TimeSpan.FromSeconds(options.HookTimeoutSeconds)));
-                        try { await RunItem(block, issued.Item, operationDeadline.Token); }
+                        try { await RunItem(block, issued.Item, operations.Token); }
                         catch (Exception error) when (pointingRecovery.HasAttempted && !operations.Token.IsCancellationRequested
                             && next is PreparationNext.Run { Command.Operation: PreparationOperation.Center })
                         {
@@ -1090,7 +1089,12 @@ public sealed partial class DirectorAcquisition
                         if (camera.GetInfo().IsExposing) throw new InvalidOperationException("Camera is already exposing.");
                         if (telescope.GetInfo().AtPark || telescope.GetInfo().Slewing || !telescope.GetInfo().TrackingEnabled)
                             throw new InvalidOperationException("Mount is not tracking and ready to expose.");
-                    }));
+                    }))
+                    {
+                        ExecutionTimeout = TimeSpan.FromSeconds(options.HookTimeoutSeconds + options.SaveTimeoutSeconds)
+                            + TimeSpan.FromMilliseconds(binding.Recipe.ExposureMs),
+                        OnExecuting = () => container.RecordAction(target.Name, "Exposure", "Started")
+                    };
                     var filterName = equipmentBinding.Filters.Single(f => f.Id == binding.Recipe.FilterId).ExpectedName ?? "Light";
                     container.UpdateDisplay(d => d with
                     {
@@ -1099,11 +1103,7 @@ public sealed partial class DirectorAcquisition
                         Goal = decision.GoalId,
                         Operation = $"{filterName} · {binding.Recipe.ExposureMs / 1000d:g} s exposure"
                     });
-                    container.RecordAction(target.Name, "Exposure", "Started");
-                    using var captureDeadline = CancellationTokenSource.CreateLinkedTokenSource(operations.Token);
-                    captureDeadline.CancelAfter(window.Remaining(TimeSpan.FromSeconds(options.HookTimeoutSeconds + options.SaveTimeoutSeconds)
-                        + TimeSpan.FromMilliseconds(binding.Recipe.ExposureMs)));
-                    try { await RunItem(captureBlock, exposure, captureDeadline.Token); }
+                    try { await RunItem(captureBlock, exposure, operations.Token); }
                     catch
                     {
                         // If the adapter did not report the failure, a native
@@ -1618,7 +1618,10 @@ public sealed partial class DirectorAcquisition
             using var failure = new NinaSequenceFailure(container);
             try
             {
-                await block.Run(progress, ct);
+                // N.I.N.A. runs inherited triggers on both sides of Execute. A cloud
+                // hold can outlast the instruction, but must still respect night end.
+                using var night = window.UntilEnd(ct);
+                await block.Run(progress, night.Token);
                 if (item.Status != SequenceEntityStatus.FINISHED)
                     throw failure.Failure ?? (item as NinaExposureItem)?.ExecutionError
                         ?? new InvalidOperationException($"{item.Name} did not finish. Check the N.I.N.A. log for the failed instruction.");

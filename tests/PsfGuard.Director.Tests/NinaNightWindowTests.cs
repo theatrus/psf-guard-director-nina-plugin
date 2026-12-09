@@ -6,6 +6,24 @@ namespace PsfGuard.Director.Tests;
 
 public sealed class NinaNightWindowTests
 {
+    [Fact]
+    public async Task WaitingForTriggersRemainsBoundByNightEndAndParentCancellation()
+    {
+        using var parent = new CancellationTokenSource();
+        var clock = new Clock();
+        var night = new NinaNightWindow(1000, 1100, clock);
+        using var deadline = night.UntilEnd(parent.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Task.Delay(Timeout.Infinite, deadline.Token).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(parent.IsCancellationRequested);
+        using var stopped = new NinaNightWindow(1000, 90000, clock).UntilEnd(parent.Token);
+        parent.Cancel();
+        Assert.True(stopped.IsCancellationRequested);
+        clock.Milliseconds = 1100;
+        using var expired = night.UntilEnd(default);
+        Assert.True(expired.IsCancellationRequested);
+    }
+
     private sealed class Clock : TimeProvider
     {
         internal long Milliseconds = 1000;
