@@ -62,7 +62,8 @@ public sealed partial class NinaCaptureTests
         {
             await Task.Delay(Timeout.Infinite, ct);
             throw new InvalidOperationException();
-        }) { ExecutionTimeout = TimeSpan.FromMilliseconds(100) };
+        })
+        { ExecutionTimeout = TimeSpan.FromMilliseconds(100) };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => item.Execute(f.Progress, parent.Token));
         Assert.False(parent.IsCancellationRequested);
         Assert.False(f.Enqueued.Task.IsCompleted);
