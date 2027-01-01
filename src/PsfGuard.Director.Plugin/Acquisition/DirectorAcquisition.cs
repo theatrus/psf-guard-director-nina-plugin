@@ -893,7 +893,7 @@ public sealed partial class DirectorAcquisition
                     var message = DirectorSessionText.ForDecision(decision);
                     if (lastLoggedPhase != message.Phase) Logger.Debug($"Director planner decision: {decision.Action}, {decision.Reason}.");
                     if (program.Recipes.Any(r => r.Moonlight is not null)
-                        && (decision.Action == PlannerAction.Acquire || decision.Reason == "moon_avoidance"))
+                        && decision.Action is PlannerAction.Acquire or PlannerAction.Wait)
                     {
                         // An explanation only: without one the decision stands.
                         var costs = (await runtime.ReadMoonlightCostsAsync(current.State, lifetime.Token)).Value?.Costs ?? [];
