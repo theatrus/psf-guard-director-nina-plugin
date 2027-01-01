@@ -19,10 +19,15 @@ public static class CoordinatorPriorityRefresh
             var nextBinding = preview.Bindings.Single(b => b.GoalId == goal.Id);
             if (binding != nextBinding
                 || held.Targets.Single(t => t.Id == binding.TargetId) != preview.Targets.Single(t => t.Id == nextBinding.TargetId)
-                || held.Recipes.Single(r => r.Id == binding.RecipeId) != preview.Recipes.Single(r => r.Id == nextBinding.RecipeId)) return true;
+                || Asked(held.Recipes.Single(r => r.Id == binding.RecipeId)) != Asked(preview.Recipes.Single(r => r.Id == nextBinding.RecipeId))) return true;
         }
         return Required(held, preview);
     }
+
+    // PSF Guard measures the response to moonlight again as frames arrive. A
+    // new measurement applies to the next allocation. A new limit is a change.
+    private static ExposureRecipe Asked(ExposureRecipe recipe) => recipe.Moonlight is not { } rule ? recipe
+        : recipe with { Moonlight = rule with { Response = new(0, 0) } };
 
     public static bool Required(DirectorProgram held, DirectorProgram preview)
     {

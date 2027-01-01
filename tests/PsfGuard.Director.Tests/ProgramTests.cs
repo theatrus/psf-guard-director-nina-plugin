@@ -61,6 +61,13 @@ public sealed class ProgramTests
         { Recipes = [held.Recipes[0] with { Gain = 100 }] }));
         Assert.True(CoordinatorPriorityRefresh.RequiredWhileWaiting(held, held with
         { Recipes = [held.Recipes[0] with { Moon = new(true, 45, 14, 0, -15, 5, true) }] }));
+        // A new measurement of the response waits for the next allocation.
+        var limited = held with { Recipes = [held.Recipes[0] with { Moonlight = new(new(1.2, 0.9), 3) }] };
+        Assert.True(CoordinatorPriorityRefresh.RequiredWhileWaiting(held, limited));
+        Assert.True(CoordinatorPriorityRefresh.RequiredWhileWaiting(limited, limited with
+        { Recipes = [held.Recipes[0] with { Moonlight = new(new(1.2, 0.9), 2) }] }));
+        Assert.False(CoordinatorPriorityRefresh.RequiredWhileWaiting(limited, limited with
+        { Recipes = [held.Recipes[0] with { Moonlight = new(new(1.3, 0.8), 3) }] }));
     }
 
     [Fact]
