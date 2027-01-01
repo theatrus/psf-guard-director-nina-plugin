@@ -532,6 +532,23 @@ non-geometry ledger, and binding comparisons preserve exact JSON numbers.
 Detailed lunar diagnostics and quality-pause recovery remain separate unfinished
 phase work.
 
+## Moonlight limits
+
+Runtime 0.16 accepts an optional `moonlight` rule on a recipe: the filter's
+response to moonlight, measured by PSF Guard from the rig's own frames, and the
+template's limit when it has one. The plugin advertises `director_moonlight_v1`
+on every coordinator request. PSF Guard sends these rules only to a plugin that
+does, because an older one cannot read them.
+
+The shared core turns a limit into exposure windows, so selection, preparation,
+reservation and dispatch all check it. The plugin does not compute moonlight. It
+reads `moonlight_costs` after a decision, only to explain that decision in the
+session. If the costs cannot be read, the decision still stands.
+
+With a rule, `classify_quality` also receives the site, the target's position and
+the response. The core then lets the background rise by what the Moon adds. A
+filter without a rule is compared with the plain reference, as before.
+
 ## Project ranking and live priority changes
 
 Use **Project priority** in PSF Guard's planner to order projects globally, with

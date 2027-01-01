@@ -42,6 +42,12 @@ internal sealed partial class RuntimeSession
         }, false, response => LedgerContract.Decode(response, "evaluated", "decision",
             value => PreparationContract.ReadDecision(value.GetProperty("decision"), ledgerAssignment!, true)), token, programBound: true, geometryBound: true);
 
+    /// <summary>What moonlight costs the work that is left now, the costliest first. It explains a decision and changes nothing.</summary>
+    internal Task<LedgerResult<MoonlightCosts>> ReadMoonlightCostsAsync(PlannerState state, CancellationToken token) =>
+        SendLedgerAsync(new JsonObject { ["action"] = "moonlight_costs", ["state"] = EncodeState(state) }, false,
+            response => LedgerContract.Decode(response, "moonlight_costed", "costs",
+                value => GeometryContract.ReadCosts(value.GetProperty("costs"), ledgerAssignment!)), token, programBound: true, geometryBound: true);
+
     internal Task<LedgerResult<PreparationStarted>> BeginGeometryPreparationAsync(string id, string goalId, ProgramLocalState local,
         PreparationEstimates estimates, DirectorConstraints constraints, PlannerState state, CancellationToken token)
     {

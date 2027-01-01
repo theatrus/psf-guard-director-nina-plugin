@@ -12,7 +12,8 @@ public sealed class QualityReferenceStore(string root, string nightId, RuntimeCo
         int SamplesSeen, ImmutableArray<QualityFrame> Samples, QualityReference? Reference,
         string LastCaptureId, ulong LastObservedAtMs);
 
-    public async Task<QualityObservation> ObserveAsync(QualityFrame frame, ulong nowMs, CancellationToken token)
+    public async Task<QualityObservation> ObserveAsync(QualityFrame frame, ulong nowMs, CancellationToken token,
+        QualityMoonlight? moonlight = null)
     {
         LedgerContract.CheckId(nightId);
         var file = new CoordinatorStateFile(root, new { nightId, frame.Context }, "quality-reference");
@@ -30,7 +31,7 @@ public sealed class QualityReferenceStore(string root, string nightId, RuntimeCo
         QualityAssessment? assessment = null;
         if (state.Reference is { } reference)
         {
-            assessment = (await runtime.ClassifyQualityAsync(new(), reference, frame, nowMs, token).ConfigureAwait(false)).Value
+            assessment = (await runtime.ClassifyQualityAsync(new(), reference, frame, moonlight, nowMs, token).ConfigureAwait(false)).Value
                 ?? throw new InvalidDataException("The stored quality reference could not be validated.");
         }
         else if (state.SamplesSeen < 16)

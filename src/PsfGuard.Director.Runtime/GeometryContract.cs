@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
@@ -23,8 +24,29 @@ public abstract record DirectorHorizon
     public sealed record Custom(ImmutableArray<DirectorHorizonPoint> Points) : DirectorHorizon;
 }
 
+/// <summary>What moonlight costs one goal now, as a multiple of the moonless exposure, and the most its template accepts.</summary>
+public sealed record MoonlightCost(string GoalId, double Penalty, double? Limit);
+public sealed record MoonlightCosts(ImmutableArray<MoonlightCost> Costs);
+
 internal static class GeometryContract
 {
+    internal static MoonlightCosts ReadCosts(JsonElement value, PlannerAssignment assignment)
+    {
+        var costs = ImmutableArray.CreateBuilder<MoonlightCost>();
+        foreach (var item in value.EnumerateArray())
+        {
+            PipeProtocol.RequireFields(item, "goal_id", "penalty", "limit");
+            var limit = item.GetProperty("limit");
+            var cost = new MoonlightCost(item.GetProperty("goal_id").GetString() ?? "", item.GetProperty("penalty").GetDouble(),
+                limit.ValueKind == JsonValueKind.Null ? null : limit.GetDouble());
+            if (assignment.Goals.Count(g => g.Id == cost.GoalId) != 1 || costs.Any(c => c.GoalId == cost.GoalId)
+                || !double.IsFinite(cost.Penalty) || cost.Penalty < 1 || cost.Limit is { } most && !(most >= 1))
+                throw new InvalidDataException("The moonlight costs do not match the opened allocation.");
+            costs.Add(cost);
+        }
+        return new(costs.ToImmutable());
+    }
+
     internal const uint Version = 1;
 
     internal static JsonNode Encode(DirectorConstraints constraints, string rigId)

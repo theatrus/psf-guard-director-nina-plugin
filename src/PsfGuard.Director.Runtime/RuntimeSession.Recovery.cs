@@ -32,21 +32,23 @@ internal sealed partial class RuntimeSession
     }
 
     internal Task<RecoveryResult<QualityAssessment>> ClassifyQualityAsync(QualityPolicy policy, QualityReference reference,
-        QualityFrame frame, ulong nowMs, CancellationToken token)
+        QualityFrame frame, QualityMoonlight? moonlight, ulong nowMs, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(reference);
         ArgumentNullException.ThrowIfNull(frame);
         if (frame.Context.RigId != rigId || reference.Frame.Context.RigId != rigId)
             throw new ArgumentException("Quality evidence belongs to another rig.");
-        return SendRecoveryAsync(new JsonObject
+        var operation = new JsonObject
         {
             ["action"] = "classify_quality",
             ["policy"] = JsonSerializer.SerializeToNode(policy, RecoveryContract.Options),
             ["reference"] = JsonSerializer.SerializeToNode(reference, RecoveryContract.Options),
             ["frame"] = JsonSerializer.SerializeToNode(frame, RecoveryContract.Options),
             ["now_ms"] = nowMs
-        }, response => RecoveryContract.Decode(response, "quality_classified", value =>
+        };
+        if (moonlight is not null) operation["moonlight"] = JsonSerializer.SerializeToNode(moonlight, RecoveryContract.Options);
+        return SendRecoveryAsync(operation, response => RecoveryContract.Decode(response, "quality_classified", value =>
         {
             PipeProtocol.RequireFields(value, "status", "assessment");
             var result = RecoveryContract.Read<QualityAssessment>(value.GetProperty("assessment"));
@@ -59,6 +61,7 @@ internal sealed partial class RuntimeSession
             };
             if (ratios.Any(x => x.HasValue && (!double.IsFinite(x.Value) || x.Value < 0))
                 || ratios.Any(x => x.HasValue) && ratios.Any(x => !x.HasValue)
+                || result.MoonlightBackgroundRatio is { } lit && (moonlight is null || !double.IsFinite(lit) || lit < 1)
                 || result.Verdict != expected || result.ReferenceQualityUnknown != !reference.Approved
                 || result.Verdict != RecoveryVerdict.Unknown && ratios.Any(x => !x.HasValue))
                 throw new InvalidDataException("Quality assessment has inconsistent evidence.");

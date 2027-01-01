@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Globalization;
 using PsfGuard.Director.Runtime;
 
 namespace PsfGuard.Director.Plugin.Acquisition;
@@ -37,6 +39,26 @@ internal static class DirectorSessionText
         _ => "Prepare exposure",
     };
 
+    /// <summary>
+    /// What moonlight costs the filter that waits, and the one taken instead.
+    /// Null when moonlight sets no other filter behind the one taken.
+    /// </summary>
+    internal static string? Moonlight(ImmutableArray<MoonlightCost> costs, string? goalId, Func<string, string> filterOf)
+    {
+        static string Times(double value) => $"{value.ToString(value < 10 ? "0.0" : "0", CultureInfo.InvariantCulture)}×";
+        var filter = goalId is null ? null : filterOf(goalId);
+        var taken = costs.FirstOrDefault(c => c.GoalId == goalId);
+        var waiting = costs.Where(c => filterOf(c.GoalId) != filter
+                && (taken is null ? c.Limit is { } limit && c.Penalty > limit : c.Penalty > taken.Penalty))
+            .MaxBy(c => c.Penalty);
+        if (waiting is null) return null;
+        var why = $"Moonlight costs {Times(waiting.Penalty)} for {filterOf(waiting.GoalId)} now";
+        if (waiting.Limit is { } most && waiting.Penalty > most) why += $", over its limit of {Times(most)}";
+        return filter is null ? $"{why}."
+            : taken is null ? $"{why}. Taking {filter}."
+            : $"{why}. Taking {filter} at {Times(taken.Penalty)}.";
+    }
+
     internal static (string Phase, string Detail) ForDecision(PlannerDecision decision) => decision.Reason switch
     {
         "future_window" => ("Waiting for a target to become observable",
@@ -44,7 +66,7 @@ internal static class DirectorSessionText
         "assignment_not_started" => ("Waiting for the assigned observing time",
             "Director will check again when the observing window opens."),
         "moon_avoidance" => ("Waiting for the Moon to clear",
-            "The assigned exposures need the Moon lower or farther from the target."),
+            "The assigned exposures need the Moon lower, farther from the target or fainter."),
         "observing_night_window_too_short" => ("No assigned exposure fits before the session ends",
             "Director will keep checking for new plans until the session ends."),
         "pending_assessment" => ("Waiting for image grades",

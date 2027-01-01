@@ -24,6 +24,7 @@ public sealed class QualityContractTests
     [InlineData("enum")]
     [InlineData("warning")]
     [InlineData("missing-warning")]
+    [InlineData("moonlight")]
     public async Task MalformedAssessmentFaultsTheSession(string fault)
     {
         var assessment = Node(new QualityAssessment(RecoveryVerdict.ConfirmedGood, QualityReason.ConsistentWithReference, 1, 1, 1, false)).AsObject();
@@ -37,10 +38,11 @@ public sealed class QualityContractTests
             case "unknown-verdict": assessment["verdict"] = "unknown"; break;
             case "enum": assessment["reason"] = "clouds_guaranteed"; break;
             case "warning": assessment["reference_quality_unknown"] = true; break;
+            case "moonlight": assessment["moonlight_background_ratio"] = 2; break;
             case "missing-warning": assessment.Remove("reference_quality_unknown"); break;
         }
         await using var peer = await TestPeer.CreateAsync("none", recovery: _ => new() { ["status"] = "quality_classified", ["assessment"] = assessment });
-        await Assert.ThrowsAsync<InvalidDataException>(() => peer.Session.ClassifyQualityAsync(new(), Reference, Frame, 2000, default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => peer.Session.ClassifyQualityAsync(new(), Reference, Frame, null, 2000, default));
         Assert.False(peer.Session.IsReady);
     }
 
@@ -49,7 +51,7 @@ public sealed class QualityContractTests
     {
         await using var peer = await TestPeer.CreateAsync("none", recovery: _ => throw new InvalidOperationException("Must not send"));
         var wrong = Frame with { Context = Frame.Context with { RigId = "other" } };
-        await Assert.ThrowsAsync<ArgumentException>(() => peer.Session.ClassifyQualityAsync(new(), Reference, wrong, 2000, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => peer.Session.ClassifyQualityAsync(new(), Reference, wrong, null, 2000, default));
         Assert.True(peer.Session.IsReady);
     }
 
@@ -94,7 +96,7 @@ public sealed class QualityContractTests
         {
             await using var controller = new RuntimeController(ProcessTests.BundleDirectory, ledger, recovery);
             await controller.StartAsync("rig-test");
-            var good = (await controller.ClassifyQualityAsync(new(), Reference, Frame, 2000)).Value!;
+            var good = (await controller.ClassifyQualityAsync(new(), Reference, Frame, null, 2000)).Value!;
             Assert.Equal(RecoveryVerdict.ConfirmedGood, good.Verdict);
             Assert.False(File.Exists(Path.Combine(recovery, "recovery.sqlite")));
             var group = Enumerable.Range(0, 5).Select(i => ReferenceFrame with { CaptureId = $"initial-{i}", ObservedAtMs = (ulong)(1000 + i * 100) }).ToImmutableArray();
@@ -106,11 +108,21 @@ public sealed class QualityContractTests
             var baseline = (await controller.BuildQualityReferenceAsync(new(), "initial-group", group)).Value!;
             Assert.False(baseline.Approved);
             Assert.Equal(5, baseline.InitialGroup!.Value.Length);
-            var provisional = (await controller.ClassifyQualityAsync(new(), baseline, Frame, 2000)).Value!;
+            var provisional = (await controller.ClassifyQualityAsync(new(), baseline, Frame, null, 2000)).Value!;
             Assert.True(provisional.ReferenceQualityUnknown);
             Assert.Equal(RecoveryVerdict.ConfirmedGood, provisional.Verdict);
-            var poor = (await controller.ClassifyQualityAsync(new(), Reference, Frame with { Metrics = new(20, 2, 2000, 0.4) }, 2000)).Value!;
+            var poor = (await controller.ClassifyQualityAsync(new(), Reference, Frame with { Metrics = new(20, 2, 2000, 0.4) }, null, 2000)).Value!;
             Assert.Equal(RecoveryVerdict.CorroboratedPoor, poor.Verdict);
+            var moonlight = new QualityMoonlight(new(35, -120, 1000), new(330, 75), new(1.2, 0.9));
+            // Dusk, and eight hours later with the Moon up: a clear sky, but brighter.
+            const ulong dusk = 1_790_737_200_000, later = dusk + 8 * 3_600_000;
+            var before = Reference with { Frame = ReferenceFrame with { ObservedAtMs = dusk } };
+            var moonlit = Frame with { ObservedAtMs = later, Metrics = new(95, 2, 1400, 0.4) };
+            var window = new QualityPolicy(ReferenceMaxAgeMs: 86_400_000);
+            Assert.Equal(QualityReason.Ambiguous, (await controller.ClassifyQualityAsync(window, before, moonlit, null, later)).Value!.Reason);
+            var clear = (await controller.ClassifyQualityAsync(window, before, moonlit, moonlight, later)).Value!;
+            Assert.Equal(RecoveryVerdict.ConfirmedGood, clear.Verdict);
+            Assert.True(clear.MoonlightBackgroundRatio > 1.2);
             Assert.False(File.Exists(Path.Combine(recovery, "recovery.sqlite")));
             var identity = new RecoveryIdentity("rig-test", "config", "night", 1000, 100000);
             var policy = new RecoveryPolicy(1, RecoveryQualityMode.Pause, 2, 2, 100, 10000, 3, 1000, 500, 90000, 3, 10, true);
