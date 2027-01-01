@@ -105,8 +105,8 @@ public sealed class RuntimeController : IAsyncDisposable
         ExposureRecipe recipe, DirectorConstraints constraints, PlannerState state, CancellationToken token = default) =>
         RunRequestAsync((session, linked) => session.CheckQualityProbeAsync(goal, attempt, recipe, constraints, state, linked), token);
     public Task<RecoveryResult<QualityAssessment>> ClassifyQualityAsync(QualityPolicy policy, QualityReference reference,
-        QualityFrame frame, ulong nowMs, CancellationToken token = default) =>
-        RunRequestAsync((session, linked) => session.ClassifyQualityAsync(policy, reference, frame, nowMs, linked), token);
+        QualityFrame frame, QualityMoonlight? moonlight, ulong nowMs, CancellationToken token = default) =>
+        RunRequestAsync((session, linked) => session.ClassifyQualityAsync(policy, reference, frame, moonlight, nowMs, linked), token);
     public Task<RecoveryResult<QualityReference>> BuildQualityReferenceAsync(QualityPolicy policy, string id,
         System.Collections.Immutable.ImmutableArray<QualityFrame> frames, CancellationToken token = default) =>
         RunRequestAsync((session, linked) => session.BuildQualityReferenceAsync(policy, id, frames, linked), token);
@@ -164,6 +164,8 @@ public sealed class RuntimeController : IAsyncDisposable
         RunRequestAsync((session, linked) => session.OpenGeometryAsync(program, constraints, state, linked), token);
     public Task<LedgerResult<PlannerDecision>> EvaluateGeometryAsync(DirectorConstraints constraints, PlannerState state, CancellationToken token = default) =>
         RunRequestAsync((session, linked) => session.EvaluateGeometryAsync(constraints, state, linked), token);
+    public Task<LedgerResult<MoonlightCosts>> ReadMoonlightCostsAsync(PlannerState state, CancellationToken token = default) =>
+        RunRequestAsync((session, linked) => session.ReadMoonlightCostsAsync(state, linked), token);
     public Task<LedgerResult<PreparationStarted>> BeginGeometryPreparationAsync(string id, string goalId, ProgramLocalState local,
         PreparationEstimates estimates, DirectorConstraints constraints, PlannerState state, CancellationToken token = default) =>
         RunRequestAsync((session, linked) => session.BeginGeometryPreparationAsync(id, goalId, local, estimates, constraints, state, linked), token);

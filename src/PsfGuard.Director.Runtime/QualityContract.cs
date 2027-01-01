@@ -13,6 +13,9 @@ public sealed record QualityPolicy(uint MinimumReferenceStars = 20, double PoorS
     double GoodStarRatio = 0.85, double PoorBackgroundRatio = 1.5, double GoodBackgroundRatio = 1.2,
     double MaximumHfrRatio = 1.3, double MaximumEccentricity = 0.65,
     ulong EvidenceMaxAgeMs = 30000, ulong ReferenceMaxAgeMs = 21600000);
+/// <summary>Where the frames were taken and how the filter responds to moonlight, so a rising Moon is not taken for cloud.</summary>
+public sealed record QualityMoonlight(DirectorSite Site, QualitySkyPosition Target, DirectorMoonlightResponse Response);
+public sealed record QualitySkyPosition(double RaDegrees, double DecDegrees);
 public enum QualityReason
 {
     ReferenceUnapproved, IncompatibleContext, StaleEvidence, ReferenceExpired, SameCapture,
@@ -21,7 +24,8 @@ public enum QualityReason
 }
 /// <summary>Screening evidence only, not a grade, reservation or equipment permit.</summary>
 public sealed record QualityAssessment(RecoveryVerdict Verdict, QualityReason Reason,
-    double? StarRatio, double? BackgroundRatio, double? HfrRatio, bool ReferenceQualityUnknown);
+    double? StarRatio, double? BackgroundRatio, double? HfrRatio, bool ReferenceQualityUnknown,
+    double? MoonlightBackgroundRatio = null);
 public enum RestartBoundary { Unused, Settled, Unresolved, Unknown }
 public enum RestartAdvice
 {

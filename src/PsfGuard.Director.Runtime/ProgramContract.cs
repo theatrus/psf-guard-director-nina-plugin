@@ -96,9 +96,19 @@ public sealed record DirectorConfiguration(string RigId, string Id, string Camer
     CameraControl Gain, CameraControl Offset, ulong ExposureMinMs, ulong ExposureMaxMs, bool EnableSlewCenter, uint DitherEvery);
 public sealed record ExposureRecipe(string Id, ulong ExposureMs, string FilterId, CameraBinning Binning,
     int? Gain, int? Offset, short ReadoutMode, uint? DitherOverride,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DirectorMoonPolicy? Moon = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DirectorMoonPolicy? Moon = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DirectorMoonlightRule? Moonlight = null)
+{
+    /// <summary>Whether the Moon alone can make this exposure wait.</summary>
+    [JsonIgnore]
+    public bool WaitsForMoon => Moon?.Enabled == true || Moonlight?.Limit is not null;
+}
 public sealed record DirectorMoonPolicy(bool Enabled, double SeparationDegrees, double WidthDays,
     double RelaxDegreesPerDegree, double RelaxMinAltitudeDegrees, double RelaxMaxAltitudeDegrees, bool MoonDown);
+/// <summary>What moonlight costs the rig in this filter, measured from its own frames, and the most the template accepts.</summary>
+public sealed record DirectorMoonlightRule(DirectorMoonlightResponse Response,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Limit = null);
+public sealed record DirectorMoonlightResponse(double Moonlight, double Sky);
 public sealed record GoalBinding(string GoalId, string TargetId, string RecipeId);
 public sealed record DirectorPointing(string ConfigurationId, DirectorTarget Target);
 public sealed record ProgramLocalState(DirectorConfiguration Configuration, DirectorPointing? PreviousPointing,

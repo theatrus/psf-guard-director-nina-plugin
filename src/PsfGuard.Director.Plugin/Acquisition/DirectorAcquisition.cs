@@ -892,6 +892,13 @@ public sealed partial class DirectorAcquisition
                     var decision = Require(await runtime.EvaluateGeometryAsync(current.Constraints, current.State, lifetime.Token));
                     var message = DirectorSessionText.ForDecision(decision);
                     if (lastLoggedPhase != message.Phase) Logger.Debug($"Director planner decision: {decision.Action}, {decision.Reason}.");
+                    if (program.Recipes.Any(r => r.Moonlight is not null)
+                        && decision.Action is PlannerAction.Acquire or PlannerAction.Wait)
+                    {
+                        // An explanation only: without one the decision stands.
+                        var costs = (await runtime.ReadMoonlightCostsAsync(current.State, lifetime.Token)).Value?.Costs ?? [];
+                        if (DirectorSessionText.Moonlight(costs, decision.GoalId, FilterOf) is { } cost) message.Detail = cost;
+                    }
                     Report(message.Phase, null, message.Detail);
                     if (decision.Action == PlannerAction.Complete)
                     {
@@ -1008,7 +1015,7 @@ public sealed partial class DirectorAcquisition
                         current = Snapshot();
                         var next = Require(await runtime.AdvanceGeometryPreparationAsync(id, current.Configuration, current.Constraints, current.State, lifetime.Token));
                         if (next is PreparationNext.ReadyToReserve) break;
-                        if (next is PreparationNext.Decision stopped && CanReselect(stopped.Value, program.Recipes.Any(r => r.Moon?.Enabled == true)))
+                        if (next is PreparationNext.Decision stopped && CanReselect(stopped.Value, program.Recipes.Any(r => r.WaitsForMoon)))
                         {
                             // A clean boundary is not an uncertain hardware result.
                             // Close the unused preparation and ask Rust for work again.
@@ -1073,7 +1080,7 @@ public sealed partial class DirectorAcquisition
                     current = Snapshot();
                     var captureId = Guid.NewGuid().ToString("D");
                     var reservation = Require(await runtime.ReserveGeometryPreparedAsync(id, captureId, current.Configuration, current.Constraints, current.State, lifetime.Token));
-                    if (reservation.Kind == ReservationKind.Decision && CanReselect(reservation.Decision, program.Recipes.Any(r => r.Moon?.Enabled == true)))
+                    if (reservation.Kind == ReservationKind.Decision && CanReselect(reservation.Decision, program.Recipes.Any(r => r.WaitsForMoon)))
                     {
                         Require(await runtime.ClosePreparationAsync(id, lifetime.Token));
                         continue;
@@ -1166,6 +1173,19 @@ public sealed partial class DirectorAcquisition
             }
             bool WeatherInterrupted() => weatherHolds && (interlock.Interrupted.IsCancellationRequested || enclosure.Interrupted.IsCancellationRequested);
 
+            string FilterOf(string goalId)
+            {
+                var recipe = program.Recipes.Single(r => r.Id == program.Bindings.Single(b => b.GoalId == goalId).RecipeId);
+                return equipmentBinding.Filters.Single(f => f.Id == recipe.FilterId).ExpectedName ?? "Light";
+            }
+
+            QualityMoonlight? MoonlightOver(CaptureBinding binding)
+            {
+                if (binding.Recipe.Moonlight is not { } rule) return null;
+                var (ra, dec) = binding.Target.PositionAt(allocation.PlanningNowMs);
+                return new(Snapshot().Constraints.Rig.Site, new(ra, dec), rule.Response);
+            }
+
             async Task ScreenQualityAsync(CaptureEvidence evidence, CaptureBinding binding, CaptureIntent original)
             {
                 if (evidence.Quality is not { } frame)
@@ -1173,7 +1193,7 @@ public sealed partial class DirectorAcquisition
                     container.UpdateDisplay(d => d with { Quality = "Unknown; measurements unavailable" });
                     return;
                 }
-                var observation = await qualityStore!.ObserveAsync(frame, Now(), operations.Token);
+                var observation = await qualityStore!.ObserveAsync(frame, Now(), operations.Token, MoonlightOver(binding));
                 ShowQuality(observation);
                 if (!observation.IsNew || observation.Reference is not { } reference || observation.Assessment is not { } assessment) return;
                 if (Now() < frame.ObservedAtMs || Now() - frame.ObservedAtMs > recovery!.Record!.Snapshot.Policy.EvidenceMaxAgeMs) return;
@@ -1235,7 +1255,7 @@ public sealed partial class DirectorAcquisition
                     }
                     if (probe.Evidence is not { Phase: CapturePhase.ProbeMeasured, Quality: { } measured })
                         throw new InvalidOperationException("Quality probe has no measured evidence.");
-                    var result = await qualityStore.ObserveAsync(measured, Now(), operations.Token);
+                    var result = await qualityStore.ObserveAsync(measured, Now(), operations.Token, MoonlightOver(binding));
                     ShowQuality(result);
                     if (!result.IsNew || result.Assessment is not { } classified || result.Reference?.Id != reference.Id)
                         throw new InvalidOperationException("Quality probe reference changed or evidence was repeated.");
