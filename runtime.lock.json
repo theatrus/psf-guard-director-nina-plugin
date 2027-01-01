@@ -1,10 +1,10 @@
 {
   "repository": "theatrus/psf-guard",
-  "commit": "142254ee10b36d854b20b451ec7cae758ffb8f40",
-  "run_id": 53096661389,
-  "artifact_id": 18384363304,
+  "commit": "64a994f1676d5cf1db0876d298bea1544c58cf50",
+  "run_id": 53101963658,
+  "artifact_id": 18386726329,
   "artifact_name": "director-runtime-windows-x64",
-  "executable_sha256": "4be8e87dfa36ef025da8343a388ea57a9b2d1b6624c364a29f2651f2c5510e4d",
+  "executable_sha256": "f6cb21101634fd3fa2a96e4c4aa9277e8e3a4c73fafb5bfada9dcf0e43205c2e",
   "notices_sha256": {
     "SOFARS-LICENSE.txt": "c128a1c26d4eda0097f7ca6794e868b709b7f5ae4845f4afba8ac1d7a7ef34e7",
     "THIRD_PARTY_NOTICES.md": "8621f7a1fe613bc0cf2496dea17f832c3f03531f4e57d98f247a885b28133d88"
